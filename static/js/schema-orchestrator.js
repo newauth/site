@@ -7620,120 +7620,146 @@ class SchemaOrchestrator {
                 console.log('[dotconf] renderContextBar firing, isDataOwner:', this.isDataOwner(), 
                                                                'confItem:', confItem, 'confStatus:', confStatus);
                                                                
-               if (this.isDataOwner()) {
-                   var inCall   = window.app._dotconfCallLive === true;
-                   var confLive = confStatus === 'live' || inCall;
-                   var mkBtn = function(label, hoverColor, hoverBg, onClick) {
-                       var b = document.createElement('button');
-                       b.textContent = label;
-                       b.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
-                       b.onmouseenter = function() { if (b.disabled) return; b.style.background = hoverBg; b.style.borderColor = hoverColor; b.style.color = hoverColor; };
-                       b.onmouseleave = function() { b.style.background = 'none'; b.style.borderColor = '#b2bec3'; b.style.color = '#636e72'; };
-                       b.onclick = onClick;
-                       return b;
-                   };
-
-                   // Not in the call: Start it, or rejoin one that's still running.
-                   if (!inCall) {
-                       var startBtn = mkBtn(confLive ? '📞 Join Call' : '📞 Start Call', '#00b894', '#f0fff4', function() {
-                           if (typeof window.app.dotconfJoin === 'function') window.app.dotconfJoin(window.app);
-                       });
-                       startBtn.setAttribute('data-dotconf-join', '');
-                       if (window.app._dotconfJoining) {
-                           startBtn.disabled = true;
-                           startBtn.style.opacity = '0.5';
-                           startBtn.style.cursor = 'default';
-                       }
-                       bar.appendChild(startBtn);
-                   }
-                   // In the call: the host sets the layout for everyone.
-                   if (inCall && typeof window.app.dotconfBuildLayoutToggle === 'function') {
-                       var hostLayoutToggle = window.app.dotconfBuildLayoutToggle();
-                       if (hostLayoutToggle) {
-                           hostLayoutToggle.style.marginLeft = '8px';
-                           bar.appendChild(hostLayoutToggle);
-                       }
-                   }
-                   // Call running (whether or not the host is in it): End for everyone.
-                   if (confLive) {
-                       bar.appendChild(mkBtn('📵 End call', '#e17055', '#fff0f0', function() {
-                           if (typeof window.app.dotconfEndCall === 'function') window.app.dotconfEndCall(window.app);
-                       }));
-                   }
-
-                   if (window.app.dotconfShouldShowInviteButton(this)) {
-                       var inviteBtn = document.createElement('button');
-                       inviteBtn.textContent = '✉️ Invite';
-                       inviteBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
-                       inviteBtn.onmouseenter = function() {
-                           inviteBtn.style.background  = '#eef6ff';
-                           inviteBtn.style.borderColor = '#0984e3';
-                           inviteBtn.style.color       = '#0984e3';
+               if (!(typeof window.app.dotconfRenderContextBar === 'function' &&
+                     window.app.dotconfRenderContextBar(this, bar, confStatus))) {
+                
+                   // The owner, or a host / producer who joined with their own link (phase E).
+                   var canRunShow = this.isDataOwner() ||
+                       (typeof window.app.dotconfCanRun === 'function' && window.app.dotconfCanRun(this));
+                   if (canRunShow) {
+                       var inCall   = window.app._dotconfCallLive === true;
+                       var confLive = confStatus === 'live' || inCall;
+                       var mkBtn = function(label, hoverColor, hoverBg, onClick) {
+                           var b = document.createElement('button');
+                           b.textContent = label;
+                           b.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
+                           b.onmouseenter = function() { if (b.disabled) return; b.style.background = hoverBg; b.style.borderColor = hoverColor; b.style.color = hoverColor; };
+                           b.onmouseleave = function() { b.style.background = 'none'; b.style.borderColor = '#b2bec3'; b.style.color = '#636e72'; };
+                           b.onclick = onClick;
+                           return b;
                        };
-                       inviteBtn.onclick = function() {
-                           if (typeof window.app.dotconfHandleInviteClick === 'function') {
-                               window.app.dotconfHandleInviteClick(window.app);
+                
+                       // Not in the call: Start it, or rejoin one that's still running.
+                       if (!inCall) {
+                           var startBtn = mkBtn(confLive ? '📞 Join Call' : '📞 Start Call', '#00b894', '#f0fff4', function() {
+                               if (typeof window.app.dotconfJoin === 'function') window.app.dotconfJoin(window.app);
+                           });
+                           startBtn.setAttribute('data-dotconf-join', '');
+                           if (window.app._dotconfJoining) {
+                               startBtn.disabled = true;
+                               startBtn.style.opacity = '0.5';
+                               startBtn.style.cursor = 'default';
                            }
-                       };
-
-                       bar.appendChild(inviteBtn);
-                   }
-
-               } else {
-                   if (!window.app._dotconfCallLive) {
-                       var joinBtn = document.createElement('button');
-                       joinBtn.textContent = '📞 Join Call';
-                       joinBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
-                       joinBtn.onmouseenter = function() {
-                           if (joinBtn.disabled) return;
-                           joinBtn.style.background  = '#f0fff4';
-                           joinBtn.style.borderColor = '#00b894';
-                           joinBtn.style.color       = '#00b894';
-                       };
-                       joinBtn.onmouseleave = function() {
-                           joinBtn.style.background  = 'none';
-                           joinBtn.style.borderColor = '#b2bec3';
-                           joinBtn.style.color       = '#636e72';
-                       };
-                       joinBtn.onclick = function() {
-                           if (typeof window.app.dotconfJoin === 'function') {
-                               window.app.dotconfJoin(window.app);
-                           }
-                       };
-                       joinBtn.setAttribute('data-dotconf-join', '');
-                       if (window.app._dotconfJoining) {
-                           joinBtn.disabled = true;
-                           joinBtn.style.opacity = '0.5';
-                           joinBtn.style.cursor = 'default';
+                           bar.appendChild(startBtn);
                        }
-                       bar.appendChild(joinBtn);
-                   }
-
-                   if (window.app._dotconfCallLive) {
-                       var leaveBtn = document.createElement('button');
-                       leaveBtn.textContent = '📵 Leave Call';
-                       leaveBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
-                       leaveBtn.onmouseenter = function() {
-                           leaveBtn.style.background  = '#fff0f0';
-                           leaveBtn.style.borderColor = '#e17055';
-                           leaveBtn.style.color       = '#e17055';
-                       };
-                       leaveBtn.onmouseleave = function() {
-                           leaveBtn.style.background  = 'none';
-                           leaveBtn.style.borderColor = '#b2bec3';
-                           leaveBtn.style.color       = '#636e72';
-                       };
-                       leaveBtn.onclick = function() {
-                           if (typeof window.app.dotconfLeave === 'function') {
-                               window.app.dotconfLeave(window.app);
+                       // In the call: the host sets the layout for everyone.
+                       if (inCall && typeof window.app.dotconfBuildLayoutToggle === 'function') {
+                           var hostLayoutToggle = window.app.dotconfBuildLayoutToggle();
+                           if (hostLayoutToggle) {
+                               hostLayoutToggle.style.marginLeft = '8px';
+                               bar.appendChild(hostLayoutToggle);
                            }
-                       };
-                       bar.appendChild(leaveBtn);
+                       }
+                       // Call running (whether or not the host is in it): End for everyone.
+                       if (confLive) {
+                           bar.appendChild(mkBtn('📵 End call', '#e17055', '#fff0f0', function() {
+                               if (typeof window.app.dotconfEndCall === 'function') window.app.dotconfEndCall(window.app);
+                           }));
+                       }
+                
+                       // Show conferences: the channel's brand kit (header, footer, logo, background…).
+                       if (typeof window.app.dotconfBuildBrandKitButton === 'function') {
+                           var brandBtn = window.app.dotconfBuildBrandKitButton();
+                           if (brandBtn) {
+                               brandBtn.style.marginLeft = '8px';
+                               bar.appendChild(brandBtn);
+                           }
+                       }
+                
+                       if (window.app.dotconfShouldShowInviteButton(this)) {
+                           var inviteBtn = document.createElement('button');
+                           inviteBtn.textContent = '✉️ Invite';
+                           inviteBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
+                           inviteBtn.onmouseenter = function() {
+                               inviteBtn.style.background  = '#eef6ff';
+                               inviteBtn.style.borderColor = '#0984e3';
+                               inviteBtn.style.color       = '#0984e3';
+                           };
+                           inviteBtn.onclick = function() {
+                               if (typeof window.app.dotconfHandleInviteClick === 'function') {
+                                   window.app.dotconfHandleInviteClick(window.app);
+                               }
+                           };
+                
+                           bar.appendChild(inviteBtn);
+                       }
+                
+                   } else {
+                       if (!window.app._dotconfCallLive) {
+                           var joinBtn = document.createElement('button');
+                           joinBtn.textContent = '📞 Join Call';
+                           joinBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
+                           joinBtn.onmouseenter = function() {
+                               if (joinBtn.disabled) return;
+                               joinBtn.style.background  = '#f0fff4';
+                               joinBtn.style.borderColor = '#00b894';
+                               joinBtn.style.color       = '#00b894';
+                           };
+                           joinBtn.onmouseleave = function() {
+                               joinBtn.style.background  = 'none';
+                               joinBtn.style.borderColor = '#b2bec3';
+                               joinBtn.style.color       = '#636e72';
+                           };
+                           joinBtn.onclick = function() {
+                               if (typeof window.app.dotconfJoin === 'function') {
+                                   window.app.dotconfJoin(window.app);
+                               }
+                           };
+                           joinBtn.setAttribute('data-dotconf-join', '');
+                           if (window.app._dotconfJoining) {
+                               joinBtn.disabled = true;
+                               joinBtn.style.opacity = '0.5';
+                               joinBtn.style.cursor = 'default';
+                           }
+                           bar.appendChild(joinBtn);
+                       }
+                
+                       if (window.app._dotconfCallLive) {
+                           var leaveBtn = document.createElement('button');
+                           leaveBtn.textContent = '📵 Leave Call';
+                           leaveBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
+                           leaveBtn.onmouseenter = function() {
+                               leaveBtn.style.background  = '#fff0f0';
+                               leaveBtn.style.borderColor = '#e17055';
+                               leaveBtn.style.color       = '#e17055';
+                           };
+                           leaveBtn.onmouseleave = function() {
+                               leaveBtn.style.background  = 'none';
+                               leaveBtn.style.borderColor = '#b2bec3';
+                               leaveBtn.style.color       = '#636e72';
+                           };
+                           leaveBtn.onclick = function() {
+                               if (typeof window.app.dotconfLeave === 'function') {
+                                   window.app.dotconfLeave(window.app);
+                               }
+                           };
+                           bar.appendChild(leaveBtn);
+                       }
                    }
-               }                                                               
+                
+               }
+
+                
+
+                                                        
             }
         
-
+            // DotConf — owner's list page: "Add a show by link" (does nothing on any other page)
+            if (this.currentApp && this.currentApp.id === 'conf' && this.currentPath.length === 1 &&
+                typeof window.app.dotconfRenderContextBar === 'function') {
+                window.app.dotconfRenderContextBar(this, bar, null, items);
+            }
+            
 			const canvas = document.getElementById('canvas-area');
 			canvas.insertBefore(bar, canvas.firstChild);
 		    updateCanvasHeight();
