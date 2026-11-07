@@ -156,7 +156,8 @@
       var st = document.createElement('style');
       st.id = 'dotconf-chrome-style';
       // Role only means something in a show
-      st.textContent = 'body.dotconf-call-page #add-modal :has(> select[name="role"]) { display: none !important; }';
+      st.textContent = 'body.dotconf-call-page #add-modal :has(> select[name="role"]) { display: none !important; }\n' +
+        '#canvas-area .dot.dotconf-producer-dot { display: none !important; }';
       document.head.appendChild(st);
     }
     var conf = inConf ? _getCurrentDotConf(orchestrator) : null;
@@ -335,6 +336,7 @@
        if (payload.mode === 'show') _dotconfLoadBrand(orchestrator);
        if (Array.isArray(payload.stage)) _dotconfSetShowStage(orchestrator, payload.stage);
        if ('spotlight' in payload) _dotconfSetSpotlight(payload.spotlight || null);
+       if (payload.graphics) _dotconfOnGraphics(orchestrator, payload.graphics);
        if (payload.access === 'open' || payload.access === 'list') {
          var cA = _getCurrentDotConf(orchestrator);
          if (cA && cA.access !== payload.access) { cA.access = payload.access; if (typeof orchestrator.refreshContextBar === 'function') orchestrator.refreshContextBar(); }
@@ -368,6 +370,10 @@
       var d = JSON.parse(e.data), c = _getCurrentDotConf(orchestrator);
       var p = c && (c.participants || []).find(x => x.displayID === d.participantDisplayID);
       if (p) p.selfAdded = false;
+    });
+
+    _sseSource.addEventListener("graphics.update", e => {
+      _dotconfOnGraphics(orchestrator, JSON.parse(e.data));
     });
 
     _sseSource.addEventListener("conference.access", e => {
@@ -665,7 +671,7 @@
       await Promise.all(crewPeople.map(p => _dotconfCrewKey(orchestrator, p.displayID, _dotconfRoleOf(orchestrator, p.displayID), { link: false })));
     } catch (e) {
       console.error('[dotconf] fetching host / producer links failed:', e);
-      _showError('Could not get the host / producer links — check the server’s dotconf.crew.secret.');
+      _showError('Could not get the host / producer links — check the server log for “[dotconf]” messages about the signing key.');
     }
     _renderDotConfInviteModalNow(orchestrator, opts);
   }
@@ -777,7 +783,9 @@
       '#dotconf-invite-modal .list{padding:12px 24px 6px;display:flex;flex-direction:column}',
       '#dotconf-invite-modal .row{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #f8f9fa}',
       '#dotconf-invite-modal .av{width:34px;height:34px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff}',
-      '#dotconf-invite-modal .who2{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}',
+      '#dotconf-invite-modal .who2{all:unset;cursor:pointer;flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;border-radius:6px}',
+      '#dotconf-invite-modal .who2:hover .nm span:first-child{text-decoration:underline}',
+      '#dotconf-invite-modal .who2:focus-visible{outline:2px solid #4c6ef5;outline-offset:2px}',
       '#dotconf-invite-modal .nm{display:flex;align-items:center;gap:7px;min-width:0}',
       '#dotconf-invite-modal .nm span:first-child{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
       '#dotconf-invite-modal .chip{flex:none;font-size:10px;font-weight:700;letter-spacing:.06em;border-radius:999px;padding:2px 7px}',
@@ -1019,23 +1027,26 @@
     async function sendEmail(p, btn) {
       if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
       try {
-        await _dotconfEmailInvite(orchestrator, p, p.contactemail, linkFor(p));
+        await _dotconfEmailInvite(orchestrator, p, p.contactemail, await _dotconfEnsureLink(orchestrator, p));
         await markInvited(p);
         linkCrew(p);
         sentNow.add(p.displayID);
       } catch (e) {
-        console.error('[dotconf] invite email failed for', p.name, e);
-        _showError('Could not email ' + (p.name || 'them') + '.');
+        if (e && e.message === 'no-crew-key') _dotconfCrewLinkError(e);
+        else { console.error('[dotconf] invite email failed for', p.name, e); _showError('Could not email ' + (p.name || 'them') + '.'); }
       }
       paintList();
     }
-    function sendText(p) {
-      _dotconfOpenSms(p.contactphone, _dotconfInviteText(conf, linkFor(p)));   // opens the messaging app, in this click
+    async function sendText(p) {
+      var link;
+      try { link = await _dotconfEnsureLink(orchestrator, p); } catch (e) { _dotconfCrewLinkError(e); return; }
+      _dotconfOpenSms(p.contactphone, _dotconfInviteText(conf, link));   // opens the messaging app
       sharedNow.add(p.displayID);
       markInvited(p).then(() => { linkCrew(p); paintList(); });
     }
     async function shareOne(p, btn) {
-      var link = linkFor(p);
+      var link;
+      try { link = await _dotconfEnsureLink(orchestrator, p); } catch (e) { _dotconfCrewLinkError(e); return; }
       try {
         if (canShare) await navigator.share({ title: conf.name || 'Invitation', text: "You're invited to " + (conf.name || 'a show'), url: link });
         else await navigator.clipboard.writeText(link);
@@ -1060,7 +1071,9 @@
       var shared = sharedNow.has(p.displayID), sent = sentNow.has(p.displayID);
       var row = document.createElement('div');
       row.className = 'row';
-      row.innerHTML = '<div class="av"></div><div class="who2"><div class="nm"><span></span></div><span class="st"></span></div>';
+      row.innerHTML = '<div class="av"></div><button type="button" class="who2" title="Edit"><div class="nm"><span></span></div><span class="st"></span></button>';
+      row.querySelector('.who2').onclick = () => { close(); _dotconfOpenEditParticipant(orchestrator, p); };
+      row.querySelector('.who2').setAttribute('aria-label', 'Edit ' + (p.name || 'this person'));
       var av = row.querySelector('.av');
       av.textContent = (p.name || '?').split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase();
       av.style.background = colourOf(p);
@@ -1191,8 +1204,8 @@
         all.disabled = true; all.textContent = 'Sending…';
         var ok = 0, failed = 0;
         for (var p of waiting) {
-          try { await _dotconfEmailInvite(orchestrator, p, p.contactemail, linkFor(p)); await markInvited(p); linkCrew(p); sentNow.add(p.displayID); ok++; }
-          catch (e) { failed++; console.error('[dotconf] invite email failed for', p.name, e); }
+          try { await _dotconfEmailInvite(orchestrator, p, p.contactemail, await _dotconfEnsureLink(orchestrator, p)); await markInvited(p); linkCrew(p); sentNow.add(p.displayID); ok++; }
+          catch (e) { failed++; if (e && e.message === 'no-crew-key') _dotconfCrewLinkError(e); else console.error('[dotconf] invite email failed for', p.name, e); }
         }
         notify('✅ ' + ok + ' emailed' + (failed ? ' — ' + failed + ' failed' : ''));
         paintList();
@@ -1306,8 +1319,7 @@
 
         var n = (conf.participants || []).filter(
           p => !p.isHost &&
-               p.presenceState !== PRESENCE_STATE.INVITED &&
-               p.presenceState !== PRESENCE_STATE.LEFT
+               ['joining', 'live', 'audio_only', 'listening'].includes(p.presenceState)
         ).length;
 
         if (n >= HARD_CAP) {
@@ -1347,6 +1359,7 @@
           });
           if (producer) {
             _localStream.addTrack(_dotconfBlackVideoTrack());   // publishing expects a video track
+            _localStream._dotconfMicOnly = true;               // the preview shows a mic panel, not the black track
             _cameraOff = true;
           }
 
@@ -2067,7 +2080,7 @@
    
     // ── Step 1: split participants into host + live non-host ──────────────────
     var live = conf.participants.filter(p =>
-      p.presenceState === 'live' || p.presenceState === 'audio_only'
+      (p.presenceState === 'live' || p.presenceState === 'audio_only') && !_dotconfIsProducerPid(orchestrator, p.displayID)
     );
    
     var levels = {};
@@ -3482,7 +3495,24 @@
           text-shadow: 0 1px 4px rgba(0,0,0,0.8);
       `;
 
-      videoWrap.appendChild(video);
+      if (stream && stream._dotconfMicOnly) {
+        // A producer sends only a black placeholder track — showing it reads as a broken camera.
+        videoWrap.style.background = 'linear-gradient(160deg,#2d3436,#1e272e)';
+        var note = document.createElement('div');
+        note.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;' +
+          'justify-content:center;gap:4px;color:#fff;text-align:center;padding:0 14px 26px;';
+        note.innerHTML =
+          '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+            'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/>' +
+            '<path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/></svg>' +
+          '<div style="font-size:13px;font-weight:600;">Producer — mic only</div>' +
+          '<div style="font-size:11.5px;opacity:.75;line-height:1.35;">Your camera isn\'t used — you join with your microphone only.</div>';
+        videoWrap.appendChild(note);
+        hint.style.display = 'none';
+        barsContainer.style.bottom = '6px';
+      } else {
+        videoWrap.appendChild(video);
+      }
       videoWrap.appendChild(barsContainer);
       videoWrap.appendChild(hint);
       
@@ -3851,7 +3881,7 @@
     var p = (conf.participants || []).find(
       p => p.displayID === participantDisplayID
     );
-    if (!p || p.presenceState !== PRESENCE_STATE.INVITED) return;
+    if (!p || ![PRESENCE_STATE.ADDED, PRESENCE_STATE.INVITED].includes(p.presenceState || PRESENCE_STATE.ADDED)) return;
 
     // Persist their UUID → displayID mapping so they are recognised on return visits
     _saveDotConfContext(orchestrator, participantDisplayID);
@@ -4103,11 +4133,11 @@
     var q = _dotconfNormalise(query);
     if (q.length < 2) return [];
 
-    // Only match against unjoined participants — already live/left are identified
+    // Anyone not in the call right now. "added" counts: a person added without an
+    // email or mobile never becomes "invited" — the host sends them the link by hand.
     var candidates = conf.participants.filter(p =>
-      p.presenceState === PRESENCE_STATE.INVITED ||
-      p.presenceState === PRESENCE_STATE.VIEWED ||
-      p.presenceState === PRESENCE_STATE.LEFT
+      [PRESENCE_STATE.ADDED, PRESENCE_STATE.INVITED, PRESENCE_STATE.VIEWED, PRESENCE_STATE.LEFT]
+        .includes(p.presenceState || PRESENCE_STATE.ADDED)
     );
 
     return candidates
@@ -4177,8 +4207,7 @@
       err.textContent = '';
       clearTimeout(timer);
       timer = setTimeout(() => {
-        var matches = _matchDotConfParticipants(orchestrator, nameIn.value)
-          .filter(p => !p.isHost && (p.selfAdded || _dotconfRoleOf(orchestrator, p.displayID) === 'guest'));
+        var matches = _matchDotConfParticipants(orchestrator, nameIn.value).filter(p => !p.isHost && (p.selfAdded || _dotconfRoleOf(orchestrator, p.displayID) === 'guest'));
         list.innerHTML = '';
         back.style.display = matches.length ? 'flex' : 'none';
         matches.slice(0, 5).forEach(p => {
@@ -4196,6 +4225,32 @@
     var submit = async () => {
       var name = nameIn.value.trim(), title = titleIn.value.trim();
       if (name.length < 2) { err.textContent = 'Enter your name to join.'; nameIn.focus(); return; }
+      // The host and hosts / producers come in with their own link, not by name: typing
+      // their name here would only make a second copy of them.
+      var crewTwin = (conf.participants || []).find(p => _dotconfNormalise(p.name) === _dotconfNormalise(name) &&
+        (p.isHost || _dotconfRoleOf(orchestrator, p.displayID) !== 'guest'));
+      if (crewTwin) {
+        err.textContent = (crewTwin.name || 'That person') + ' has a private link for this show — open the link you were sent. Not them? Use a different name.';
+        nameIn.focus();
+        return;
+      }
+      // Already on the list (the host added them and sent the link by hand): be that
+      // person rather than a second copy. Only on an exact, unambiguous name.
+      var listed = _matchDotConfParticipants(orchestrator, name).filter(p =>
+        !p.isHost && _dotconfRoleOf(orchestrator, p.displayID) === 'guest' &&
+        _dotconfNormalise(p.name) === _dotconfNormalise(name));
+      if (listed.length === 1) {
+        var me = listed[0];
+        if (title && !(me.title || '').trim()) {
+          try {
+            await _cfApi('POST /' + conf.displayID + '/participant/title?tenantId=' + _getTenantId(orchestrator),
+                         { participantDisplayID: me.displayID, title: title });
+            me.title = title;
+          } catch (e) { console.warn('[dotconf] saving own title failed:', e); }
+        }
+        _dotconfConfirmIdentity(orchestrator, me, overlay);
+        return;
+      }
       go.disabled = true; go.textContent = 'Joining\u2026';
       try {
         var resp = await _cfApi('POST /' + conf.displayID + '/participant/self?tenantId=' + _getTenantId(orchestrator),
@@ -4278,7 +4333,9 @@
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         var query   = input.value;
-        var matches = _matchDotConfParticipants(orchestrator, query);
+        // Hosts / producers come in with their own link, so they're not picked by name here.
+        var matches = _matchDotConfParticipants(orchestrator, query)
+          .filter(p => !p.isHost && _dotconfRoleOf(orchestrator, p.displayID) === 'guest');
         _renderDotConfMatchList(orchestrator, matchList, noMatch, matches, query, overlay);
       }, 180); // debounce — don't fire on every keystroke
     });
@@ -4879,6 +4936,17 @@
     canvas.querySelectorAll('.dot').forEach(dot => {
       if (dot.itemData?.displayID) _dotElCache.set(dot.itemData.displayID, dot);
     });
+    _dotconfTagProducerDots();
+  }
+
+  // Producers work off screen: no dot on the canvas, for anyone. (They're managed
+  // from People & invites, and appear on stage only as "Producer is talking".)
+  function _dotconfTagProducerDots() {
+    var orch = typeof window !== 'undefined' && window.app;
+    _dotElCache.forEach((dot, pid) => {
+      var prod = !!orch && _dotconfIsProducerPid(orch, pid);
+      if (dot.classList.contains('dotconf-producer-dot') !== prod) dot.classList.toggle('dotconf-producer-dot', prod);
+    });
   }
 
   function _getDotElement(displayID) {
@@ -5213,14 +5281,14 @@
       actions.appendChild(_dotconfCardButton('Copy link', false, async () => {
         _dotconfHideCard();
         try {
-          if (_dotconfRoleOf(orchestrator, pid) !== 'guest' && !_crewKeys[pid]) {
-            await _dotconfCrewKey(orchestrator, pid, _dotconfRoleOf(orchestrator, pid), { link: false });
-          }
-          await navigator.clipboard.writeText(_dotconfLinkFor(orchestrator, p));
+          await navigator.clipboard.writeText(await _dotconfEnsureLink(orchestrator, p));
           if (typeof orchestrator.showNotification === 'function') {
             orchestrator.showNotification(_dotconfRoleOf(orchestrator, pid) === 'guest' ? 'Guest link copied.' : (p.name || 'Their') + '’s own link copied.');
           }
-        } catch (e) { console.error('[dotconf] copy link failed:', e); _showError('Could not copy the link.'); }
+        } catch (e) {
+          if (e && e.message === 'no-crew-key') _dotconfCrewLinkError(e);
+          else { console.error('[dotconf] copy link failed:', e); _showError('Could not copy the link.'); }
+        }
       }));
       if (inCall && orchestrator._dotconfCallLive) {
         actions.appendChild(_dotconfCardButton('Pin', false, () => {
@@ -6477,7 +6545,7 @@
       // not a movable participant. Including it let the center-obstacle loop
       // push it away from its own position (dist≈0 → arbitrary direction from
       // floating-point noise), and let dot-dot collision move it too.
-      var dots = [...canvas.querySelectorAll('.dot:not(.dot-bg)')]
+      var dots = [...canvas.querySelectorAll('.dot:not(.dot-bg):not(.dotconf-producer-dot)')]
         .filter(d => d !== hostDot);
 
       if (dots.length < 2) return;
@@ -7522,8 +7590,10 @@
       '#dotconf-show.narrow .dcs-crec button:focus-visible{outline:2px solid #4fd6c4}',
       '#dotconf-show.narrow .dcs-crec .live{display:inline-flex;align-items:center;gap:6px;padding:0 10px;min-height:44px;border-radius:10px;background:rgba(224,49,49,.16);color:#ffb3b6;font-size:12px;font-weight:700;letter-spacing:.06em}',
       '#dotconf-show.narrow .dcs-crec i{width:9px;height:9px;border-radius:50%;background:#ff4d4f;flex:none}',
-      '#dotconf-show.narrow .dcs-recbox,#dotconf-show.narrow .dcs-cuebox,#dotconf-show.narrow .dcs-pres{order:-2;display:none}',
+      '#dotconf-show.narrow .dcs-recbox,#dotconf-show.narrow .dcs-cuebox,#dotconf-show.narrow .dcs-pres,#dotconf-show.narrow .dcs-gfxbox{order:-2;display:none}',
       '#dotconf-show.narrow.ctl-open .dcs-recbox:not(:empty),#dotconf-show.narrow.ctl-open .dcs-cuebox:not(:empty),#dotconf-show.narrow.ctl-open .dcs-pres:not(:empty){display:block}',
+      '#dotconf-show.narrow.ctl-open .dcs-gfxbox:not(:empty){display:flex}',
+      '#dotconf-show.narrow .dcs-gfxbox.paused{display:flex;order:-2}',   /* paused stays in sight on a phone */
       '#dotconf-show.narrow .dcs-room{order:-1;flex:none;min-height:0}',
       '#dotconf-show.narrow .dcs-room .dcs-list{flex:none}',
       '#dotconf-show .dcs-hint{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);max-width:90%;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:7px 14px 7px 10px;border-radius:10px;background:#fff;border:1px dashed #91a7ff;color:#364fc7;font-size:12.5px;font-weight:600;box-shadow:0 4px 14px rgba(0,0,0,.12)}',
@@ -7645,6 +7715,23 @@
       '#dotconf-show .dcs-green{padding:8px;gap:8px;overflow-y:auto}',
       '#dotconf-show .dcs-phead{display:flex;align-items:center;justify-content:space-between;padding:2px 2px 0 4px}',
       '#dotconf-show .dcs-phead h3{padding:4px 0}',
+      '#dotconf-show .dcs-gfxbox{flex:none;margin:0;padding:6px 10px;border:1px solid #2a3350;border-radius:12px;background:#1a2136;display:flex;flex-wrap:wrap;align-items:center;column-gap:8px;row-gap:2px;color:#e7eaf5}',
+      '#dotconf-show .dcs-gfxbox:empty{display:none}',
+      '#dotconf-show .dcs-gfxbox.off .g-open b{color:#8d94ad}',
+      '#dotconf-show .g-setup{all:unset;cursor:pointer;flex:none;padding:5px 10px;border-radius:8px;background:#1b2338;color:#b197fc;font-size:11.5px;font-weight:700}',
+      '#dotconf-show .g-setup:hover{background:#26304b}',
+      '#dotconf-show .g-setup:focus-visible{outline:2px solid #4fd6c4;outline-offset:2px}',
+      '#dotconf-show .dcs-gfxbox.paused{background:rgba(232,89,12,.14);border-color:rgba(232,89,12,.45)}',
+      '#dotconf-show .g-open{all:unset;cursor:pointer;flex:1;min-width:0;min-height:30px;display:flex;align-items:center;gap:8px;font-size:12px}',
+      '#dotconf-show .g-open b{font-weight:700}',
+      '#dotconf-show .g-open span{color:#8d94ad;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '#dotconf-show .g-open:hover span{color:#e7eaf5;text-decoration:underline}',
+      '#dotconf-show .g-open:focus-visible,#dotconf-show .g-sw:focus-visible{outline:2px solid #4fd6c4;outline-offset:2px;border-radius:6px}',
+      '#dotconf-show .g-sub{order:3;flex-basis:100%;font-size:10.5px;color:#ffc078;padding-bottom:2px}',
+      '#dotconf-show .g-sw{all:unset;cursor:pointer;flex:none;width:36px;height:20px;border-radius:999px;background:#323b58;position:relative}',
+      '#dotconf-show .g-sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .2s}',
+      '#dotconf-show .g-sw[aria-checked="true"]{background:#e8590c}',
+      '#dotconf-show .g-sw[aria-checked="true"]::after{transform:translateX(16px)}',
       '#dotconf-show .dcs-recbox,#dotconf-show .dcs-cuebox,#dotconf-show .dcs-pres{flex:none;margin:0;padding:8px 10px;border:1px solid #2a3350;border-bottom:1px solid #2a3350;border-radius:12px;background:#1a2136}',
       '#dotconf-show .dcs-recbox:empty,#dotconf-show .dcs-cuebox:empty,#dotconf-show .dcs-pres:empty{display:none}',
       '#dotconf-show .dcs-room{flex:1;min-height:120px;display:flex;flex-direction:column;border-radius:12px;background:#1b7f45;border:1px solid #2b9a5a;color:#fff;overflow:hidden}',
@@ -7693,12 +7780,13 @@
       // panel, and the green room itself (the people) in studio green below them.
       (isHost ? '<aside class="dcs-green" aria-label="Show controls"><div class="dcs-phead"><h3>Show controls</h3>' +
         '<button type="button" class="dcs-ctog" aria-expanded="false" aria-controls="dcs-ctl-cards"><span class="t">Show controls</span>' +
-        '<span class="s">Cue cards · presentation</span>' +
+        '<span class="s">Cue cards · graphics · presentation</span>' +
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>' +
         '<div class="dcs-crec"></div>' +
         '<button type="button" class="dcs-kit" style="all:unset;cursor:pointer;font-size:11px;font-weight:600;color:#b197fc;padding:4px 6px;border-radius:6px;">Brand kit</button></div>' +
         '<div class="dcs-recbox"></div>' +
         '<div class="dcs-cuebox"></div>' +
+        '<div class="dcs-gfxbox"></div>' +
         '<div class="dcs-pres"></div>' +
         '<section class="dcs-room" aria-label="Green room"><h3>Green room</h3>' +
         '<p>Click someone to put them on stage or take them off. People off stage hear the show but aren’t heard.</p>' +
@@ -7727,6 +7815,9 @@
     _show.cue.querySelector('button').onclick = () => { _show.cue.hidden = true; };
     _rec.sig = '';
     _brandApply(_show.frame, _brandEffective(_getCurrentDotConf(orchestrator)));
+    _show.gfxBox = root.querySelector('.dcs-gfxbox');
+    _dotconfRenderGfxCard(_show);
+    _gfxEnsureTimer();
     _dotconfLoadBrand(orchestrator);
     if (isHost) {
       _pres.orch = orchestrator;
@@ -7767,6 +7858,7 @@
     window.removeEventListener('resize', _showWake);
     document.removeEventListener('keydown', _presOnKey);
     clearInterval(_showCountdownTimer);
+    clearInterval(_gfxTimer); _gfxTimer = null;
     _show = null;
   }
 
@@ -7902,6 +7994,7 @@
     _showSelfPreview(sh, liveIds.has(_cachedMyId) && !_showStage.includes(_cachedMyId) && !_dotconfIAmProducer(orchestrator));
     _dotconfProducerTalking(sh, conf);
     if (sh.isHost) _dotconfRenderCueComposer(sh);
+    if (sh.isHost) _dotconfRenderGfxCard(sh);   // cheap: rebuilds only when something changed
 
     // Empty stage: the show's slate in the frame (it's what guests and the recording
     // see). The host's instruction sits in the control layer, outside the frame.
@@ -8215,7 +8308,9 @@
       var want = i < K ? 1 : 0;
       t.m += (want - t.m) * (1 - Math.pow(0.91, f));
     });
-    var G = Math.max(10, Math.min(W, H) * 0.03), pad = 8;
+    // Animated graphics float over the stage edges: keep bubbles clear of them.
+    var anim = _show && _show.frame && _show.frame.classList.contains('dcs-anim');
+    var G = Math.max(10, Math.min(W, H) * 0.03), pad = anim ? Math.min(W, H) * 0.1 : 8;
     var sum = tiles.reduce((a, t) => a + Math.PI * t.w, 0) || 1;
     var k = Math.sqrt(_show.fill * W * H / sum);
     var cx = W / 2, cy = H / 2;
@@ -9836,6 +9931,7 @@
       p.isCrewHost = r === 'host' && p.displayID !== owner;
       if (p.displayID === owner) p.isHost = r === 'host';
     });
+    _dotconfTagProducerDots();
   }
 
   function _dotconfOnCrew(orch, crew, ownerRole) {
@@ -9877,6 +9973,26 @@
     var role = _dotconfRoleOf(orch, p.displayID);
     if (role === 'guest' || !_crewKeys[p.displayID]) return base;
     return base + '#crew=' + encodeURIComponent(p.displayID + '.' + _crewKeys[p.displayID]);
+  }
+
+  // The link to send someone. Hosts / producers must get their private link — never the
+  // guest link (it would drop them at the guest join screen). Throws if there's no key.
+  async function _dotconfEnsureLink(orch, p) {
+    var role = _dotconfRoleOf(orch, p.displayID);
+    if (role === 'guest') return _dotconfGuestUrl(orch);
+    if (!_crewKeys[p.displayID]) {
+      try { await _dotconfCrewKey(orch, p.displayID, role, { link: false }); } catch (e) { console.error('[dotconf] crew key fetch failed:', e); }
+    }
+    if (!_crewKeys[p.displayID]) {
+      var err = new Error('no-crew-key');
+      err.who = p.name || 'their';
+      throw err;
+    }
+    return _dotconfLinkFor(orch, p);
+  }
+  function _dotconfCrewLinkError(e) {
+    _showError('Couldn’t get ' + ((e && e.who) || 'their') + '’s private link, so nothing was sent. ' +
+      'The server couldn’t sign it — check the server log for “[dotconf]” messages about the signing key.');
   }
 
   // ── Lists: linked shows, registering an owner, "Add a show by link" ───────────
@@ -10190,7 +10306,9 @@
     header: { height: 10 }, footer: { height: 7, ticker: '', social: '', style: 'block' },
     // Where the logo sits over the video when there is no header.
     logoCorner: 'tr',
-    lowerThirds: true, logo: null, bgImage: null, overlay: null
+    lowerThirds: true, logo: null, bgImage: null, overlay: null,
+    // Graphics: "bands" (header + footer strips) or "anim" (full-frame stage, pieces come and go).
+    graphics: { style: 'bands', pace: 'calm', tickerSize: 'm' }
   };
   var BRAND_COLORS = ['#ff7a45', '#e64980', '#7c5cff', '#1c7ed6', '#2f9e44', '#e0b000', '#2d3436'];
   var BRAND_IMAGE_MAX = 450 * 1024;   // per image, after compression
@@ -10221,12 +10339,177 @@
     return v < 3 ? 0 : Math.min(12, v);
   }
 
-  // The kit in use for this conference: episode copy if there is one, else the channel default.
+  // The kit in use for this conference: episode copy if there is one, else the channel default,
+  // with the Graphics card's live settings and mid-show text edits on top.
   function _brandEffective(conf) {
     var kit = _brandMerge(BRAND_DEFAULT, _brand.episode || _brand.channel || {});
     kit.episodeTitle = (_brand.episode && _brand.episode.episodeTitle) || '';
     kit.fallbackName = (conf && conf.name) || '';   // shown only until a show name is set
+    kit.gfx = _brandGfx(kit, !!(_gfx && _gfx.paused));
     return kit;
+  }
+
+  function _brandGfx(kit, paused) {
+    var g = (kit && kit.graphics) || {};
+    return { style: g.style === 'anim' ? 'anim' : 'bands', pace: g.pace === 'lively' ? 'lively' : 'calm',
+             size: g.tickerSize === 's' || g.tickerSize === 'l' ? g.tickerSize : 'm', paused: !!paused };
+  }
+  var _gfxLive = { style: 'bands', pace: 'calm' };   // what the live stage is showing (set by _brandApply)
+
+  // ── Graphics card (Show controls) ──────────────────────────────────────────
+  async function _dotconfSetGraphics(orch, patch) {
+    var conf = _getCurrentDotConf(orch);
+    if (!conf || !_dotconfCanRun(orch)) return;
+    var me = (conf.participants || []).find(p => p.displayID === _cachedMyId);
+    var body = Object.assign({}, patch, { by: (me && me.name) || '' });
+    try {
+      var g = await _cfApi('POST /' + conf.displayID + '/graphics?tenantId=' + _getTenantId(orch), body);
+      if (g) _dotconfOnGraphics(orch, g);
+    } catch (e) {
+      console.error('[dotconf] graphics change failed:', e);
+      _showError('Could not change the graphics — please try again.');
+    }
+  }
+
+  function _gfxAgo(at) {
+    var s = Math.max(0, Math.round((_gfxNow() - at) / 1000));
+    return s < 45 ? 'just now' : s < 90 ? '1 min ago' : s < 3600 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  }
+
+  // Show controls: one slim row — what the graphics are doing, and Pause. Everything
+  // else about the look lives in the brand kit (Graphics section).
+  function _dotconfRenderGfxCard(sh) {
+    var box = sh && sh.gfxBox;
+    if (!box || !sh.isHost) return;
+    var g = _gfx || {}, paused = !!g.paused;
+    var conf = _getCurrentDotConf(sh.orch);
+    // Nothing to show or pause until a brand kit has been saved for this channel or episode.
+    var setUp = !!(_brand && (_brand.channel || _brand.episode));
+    var gx = _brandGfx(_brandEffective(conf), paused);
+    var summary = !setUp ? 'Not set up' : gx.style === 'anim' ? 'Animated · ' + (gx.pace === 'lively' ? 'Lively' : 'Calm') : 'Static bands';
+    var sub = setUp && paused ? 'Paused' + (g.pausedBy ? ' by ' + g.pausedBy : '') + ' · ' + _gfxAgo(g.pausedAt || 0) : '';
+    var sig = [setUp, summary, paused, sub].join('|');
+    if (sig === sh.gfxSig) return;
+    sh.gfxSig = sig;
+    sh.gfxNextEl = null;
+    var orch = sh.orch;
+    box.className = 'dcs-gfxbox' + (setUp && paused ? ' paused' : '') + (setUp ? '' : ' off');
+    box.innerHTML = '<button type="button" class="g-open" title="Change the look in the brand kit"><b>Graphics</b><span></span></button>' +
+      '<span class="g-sub"></span><button type="button" class="g-sw" role="switch" aria-label="Pause graphics"></button>';
+    box.querySelector('.g-open span').textContent = summary;
+    box.querySelector('.g-open').setAttribute('aria-label', setUp ? 'Graphics: ' + summary + ' — open the brand kit' : 'Graphics not set up — set them up in the brand kit');
+    box.querySelector('.g-open').title = setUp ? 'Change the look in the brand kit' : 'Set up your show’s graphics in the brand kit';
+    box.querySelector('.g-open').onclick = () => _dotconfOpenBrandKit(orch, { section: 'graphics' });
+    var subEl = box.querySelector('.g-sub');
+    subEl.textContent = sub; subEl.hidden = !sub;
+    var sw = box.querySelector('.g-sw');
+    if (!setUp) {
+      sw.remove();
+      var su = document.createElement('button');
+      su.type = 'button'; su.className = 'g-setup'; su.textContent = 'Set up';
+      su.onclick = () => _dotconfOpenBrandKit(orch, { section: 'graphics' });
+      box.appendChild(su);
+      return;
+    }
+    sw.setAttribute('aria-checked', paused ? 'true' : 'false');
+    sw.title = paused ? 'Resume graphics' : 'Pause graphics — for a monologue or a serious moment';
+    sw.onclick = () => _dotconfSetGraphics(orch, { paused: !paused });
+  }
+
+  function _dotconfGfxNextLabel(sh, st) {
+    var el = sh.gfxNextEl;
+    if (!el) return;
+    var txt;
+    if (_gfx.paused) txt = '<b>Paused</b> — nothing comes out until you resume';
+    else {
+      var now = st.ident ? 'Show name' : st.ticker ? 'Ticker' : st.social ? 'Handle' : '';
+      var next = [['Show name', st.plan.L], ['Ticker', st.tickAt], ['Handle', st.socAt]]
+        .filter(([n]) => n !== now)
+        .map(([n, at]) => [n, at > st.c ? at - st.c : at + st.plan.L - st.c]).sort((a, b) => a[1] - b[1])[0];
+      var secs = Math.round(next[1]);
+      txt = (now ? '<b>On now:</b> ' + now + ' · ' : '') + '<b>Next:</b> ' + next[0] + ' in ' + (secs < 60 ? secs + 's' : Math.round(secs / 60) + ' min');
+    }
+    if (el.innerHTML !== txt) el.innerHTML = txt;
+  }
+
+  // ── Stage graphics: shared state (Graphics card) and the animated pieces ─────
+  // Everyone gets the same state from the server and lines their clock up with it,
+  // so each piece comes out at the same moment on every screen and in the recording.
+  var _gfx = {};
+  var _gfxOffset = 0;          // server clock − this clock (ms)
+  var _gfxTimer = null;
+  function _gfxNow() { return Date.now() + _gfxOffset; }
+
+  function _dotconfOnGraphics(orchestrator, g) {
+    if (!g || typeof g !== 'object') return;
+    if (g.now) _gfxOffset = g.now - Date.now();
+    _gfx = g;
+    if (_show) _show.gfxPass = 0;
+    var conf = _getCurrentDotConf(orchestrator);
+    if (_show && conf) _brandApply(_show.frame, _brandEffective(conf));
+    if (_show) { _show.gfxSig = ''; _dotconfRenderGfxCard(_show); }
+    _gfxEnsureTimer();
+  }
+
+  function _gfxEnsureTimer() {
+    clearInterval(_gfxTimer); _gfxTimer = null;
+    if (_show && _gfxLive.style === 'anim') { _gfxTick(); _gfxTimer = setInterval(_gfxTick, 500); }
+    else _gfxTick();   // clears any piece left out
+  }
+
+  // The rhythm, in seconds from when it (re)started. Calm: show name every 5 min, the
+  // ticker and handle in between; Lively packs the same into 2½ min. Every other round
+  // swaps the ticker and handle so it doesn't feel mechanical.
+  var GFX_PLAN = { calm: { L: 300, ident: 9, a: 40, b: 160, social: 12 }, lively: { L: 150, ident: 8, a: 25, b: 85, social: 10 } };
+
+  function _gfxTickerPass(frame) {
+    var tk = frame && frame.querySelector('.dcs-gfx .g-tv'), sp = tk && tk.firstChild;
+    if (!sp) return 15;
+    var speed = Math.max(60, frame.clientHeight * 0.12);   // px / s, scales with the stage
+    return Math.max(10, (tk.clientWidth + sp.scrollWidth) / speed);
+  }
+
+  function _gfxTick() {
+    var sh = _show;
+    if (!sh || !sh.frame || _gfxLive.style !== 'anim') {
+      clearInterval(_gfxTimer); _gfxTimer = null;
+      var old = sh && sh.frame && sh.frame.querySelector(':scope > .dcs-gfx');
+      if (old) old.classList.remove('on-ident', 'on-ticker', 'on-social');
+      return;
+    }
+    var box = sh.frame.querySelector(':scope > .dcs-gfx');
+    if (!box) return;
+    var plan = GFX_PLAN[_gfxLive.pace === 'lively' ? 'lively' : 'calm'];
+    var now = _gfxNow();
+    var t = Math.max(0, (now - (_gfx.startedAt || now)) / 1000);
+    var round = Math.floor(t / plan.L), c = t - round * plan.L;
+    var pass = sh.gfxPass || (sh.gfxPass = _gfxTickerPass(sh.frame));
+    var tickAt = round % 2 ? plan.b : plan.a, socAt = round % 2 ? plan.a : plan.b;
+    var ident = c < plan.ident;
+    var ticker = c >= tickAt && c < tickAt + pass + 0.8;
+    var social = c >= socAt && c < socAt + plan.social;
+    // An edit brings its piece out right away (just that piece, for one go).
+    var cue = _gfx.cue;
+    if (cue && cue.at && cue.at >= (_gfx.startedAt || 0) && now - cue.at < (cue.piece === 'ticker' ? (pass + 0.8) : cue.piece === 'social' ? plan.social : plan.ident) * 1000) {
+      ident = cue.piece === 'ident'; ticker = cue.piece === 'ticker'; social = cue.piece === 'social';
+    }
+    if (_gfx.paused) ident = ticker = social = false;
+    // The bottom belongs to name banners and to slides: the ticker and handle sit those out.
+    var l3 = sh.frame.querySelector('.dcs-l3.show');
+    if (l3 || (_showStage.includes(PRES_ID) && sh.pres) || _showSpot) { ticker = false; social = false; }
+    box.classList.toggle('on-ident', ident);
+    box.classList.toggle('on-social', social);
+    if (ticker !== box.classList.contains('on-ticker')) {
+      box.classList.toggle('on-ticker', ticker);
+      var tv = box.querySelector('.g-tv span');
+      if (ticker && tv) {   // restart the scroll from the right edge, one pass
+        sh.gfxPass = _gfxTickerPass(sh.frame);
+        tv.style.setProperty('--gcw', box.querySelector('.g-tv').clientWidth + 'px');
+        tv.style.animation = 'none'; void tv.offsetWidth;
+        tv.style.animation = 'dcsGfxTick ' + sh.gfxPass.toFixed(1) + 's linear 0.5s 1 both';
+      }
+    }
+    _dotconfGfxNextLabel(sh, { ident: ident, ticker: ticker, social: social, c: c, plan: plan, tickAt: tickAt, socAt: socAt, pass: pass });
   }
 
   // Console: __dotconfBrand() — what the server sent back, with image sizes instead of image data.
@@ -10298,6 +10581,16 @@
       key.setAttribute('aria-hidden', 'true');
       stage.insertBefore(key, set.nextSibling);
     }
+    // Animated graphics: the pieces float over a full-frame stage.
+    var gfxBox = frame.querySelector(':scope > .dcs-gfx');
+    if (!gfxBox) {
+      gfxBox = document.createElement('div');
+      gfxBox.className = 'dcs-gfx';
+      gfxBox.setAttribute('aria-hidden', 'true');
+      gfxBox.innerHTML = '<div class="g-id"><div class="g-logo"></div><div class="g-pill"><span class="g-sn"></span><span class="g-et"></span></div></div>' +
+        '<div class="g-tick"><b class="g-tlogo"></b><div class="g-tv"><span></span></div></div><div class="g-soc"></div>';
+      frame.appendChild(gfxBox);
+    }
     // Shown while nobody is on stage: the show's own title card.
     var slate = stage.querySelector(':scope > .dcs-slate');
     if (!slate) {
@@ -10325,6 +10618,15 @@
     }
 
     frame.style.setProperty('--acc', kit.accent || BRAND_DEFAULT.accent);
+    var gx = kit.gfx || _brandGfx(kit, false);
+    if (_show && frame === _show.frame) {
+      var was = _gfxLive.style;
+      _gfxLive = { style: gx.style, pace: gx.pace };
+      if (was !== gx.style) setTimeout(_gfxEnsureTimer, 0);
+    }
+    frame.classList.toggle('dcs-anim', gx.style === 'anim');
+    frame.classList.toggle('dcs-gfx-paused', !!gx.paused);
+    frame.style.setProperty('--tk', gx.size === 's' ? '0.85' : gx.size === 'l' ? '1.25' : '1');
 
     // Header — the height slider decides; 0 removes it
     var hPct = _brandHeaderPct(kit);
@@ -10341,6 +10643,21 @@
     hdr.querySelector('.dcs-sn').style.display = sn ? '' : 'none';
     hdr.querySelector('.dcs-et').textContent = kit.episodeTitle || '';
     hdr.classList.toggle('has-sn', !!sn && !!kit.episodeTitle);
+
+    // Animated pieces' content
+    var gl = gfxBox.querySelector('.g-logo');
+    if (kit.logo) { gl.style.backgroundImage = 'url(' + kit.logo + ')'; gl.textContent = ''; gl.classList.add('img'); }
+    else { gl.style.backgroundImage = ''; gl.textContent = _brandInitials(sn || kit.episodeTitle) || '•'; gl.classList.remove('img'); }
+    gfxBox.querySelector('.g-sn').textContent = sn;
+    gfxBox.querySelector('.g-sn').style.display = sn ? '' : 'none';
+    gfxBox.querySelector('.g-et').textContent = kit.episodeTitle || '';
+    gfxBox.querySelector('.g-et').style.display = kit.episodeTitle ? '' : 'none';
+    gfxBox.querySelector('.g-tlogo').textContent = _brandInitials(sn) || '';
+    var gtv = gfxBox.querySelector('.g-tv span');
+    if (gtv.textContent !== (kit.footer.ticker || '')) gtv.textContent = (kit.footer.ticker || '').replace(/\s+[·|•]\s+/g, '   •   ');
+    gfxBox.querySelector('.g-tick').style.display = kit.footer.ticker ? '' : 'none';
+    gfxBox.querySelector('.g-soc').textContent = kit.footer.social || '';
+    gfxBox.querySelector('.g-soc').style.display = kit.footer.social ? '' : 'none';
 
     // Slate
     var sl = slate.querySelector('.lg');
@@ -10503,7 +10820,36 @@
       '.dcs-l3 .n{background:var(--acc);color:#fff;font-weight:800;font-size:calc(var(--fh)*.036);border-left:calc(var(--fh)*.008) solid color-mix(in srgb,var(--acc) 80%,#000);' +
         'padding:calc(var(--fh)*.01) calc(var(--fh)*.061) calc(var(--fh)*.01) calc(var(--fh)*.025);clip-path:polygon(0 0,100% 0,calc(100% - var(--fh)*.028) 100%,0 100%)}',
       '.dcs-l3 .r{background:#fff;color:#141a2c;font-weight:600;font-size:calc(var(--fh)*.022);padding:calc(var(--fh)*.007) calc(var(--fh)*.033)}',
-      '@media (prefers-reduced-motion:reduce){.dcs-tick span{animation:none;padding-left:0}.dcs-l3,.dcs-key,.dcs-set{transition:none}}'
+      // Ticker size (Graphics card) and pause
+      '.dcs-tick{font-size:calc(var(--fh)*.025*var(--tk,1))}',
+      '.dcs-gfx-paused .dcs-tick span{animation-play-state:paused}',
+      '.dcs-gfx-paused .dcs-soc{visibility:hidden}',
+      // Animated: no bands, the stage fills the frame, pieces float over its edges
+      '.dcs-frame.dcs-anim>.dcs-hdr,.dcs-frame.dcs-anim>.dcs-ftr{display:none!important}',
+      '.dcs-frame.dcs-anim .dcs-flogo{display:none!important}',
+      '.dcs-gfx{display:none;position:absolute;inset:0;z-index:4;pointer-events:none;overflow:hidden}',
+      '.dcs-frame.dcs-anim>.dcs-gfx{display:block}',
+      '.dcs-gfx .g-id{position:absolute;left:calc(var(--fh)*.039);top:calc(var(--fh)*.033);height:calc(var(--fh)*.078);display:flex;align-items:center;filter:drop-shadow(0 calc(var(--fh)*.008) calc(var(--fh)*.022) rgba(20,26,44,.25))}',
+      '.dcs-gfx .g-logo{position:relative;z-index:2;width:calc(var(--fh)*.078);height:calc(var(--fh)*.078);flex:none;border-radius:25%;background:var(--acc) center/78% no-repeat;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:calc(var(--fh)*.03)}',
+      '.dcs-gfx .g-logo.img{background-color:#fff}',
+      '.dcs-gfx .g-pill{height:calc(var(--fh)*.061);display:flex;align-items:stretch;overflow:hidden;margin-left:calc(var(--fh)*-.014);border-radius:0 calc(var(--fh)*.017) calc(var(--fh)*.017) 0;max-width:0;transition:max-width .7s cubic-bezier(.2,.8,.2,1)}',
+      '.dcs-gfx.on-ident .g-pill{max-width:calc(var(--fh)*1.4)}',
+      '.dcs-gfx .g-sn{display:flex;align-items:center;padding:0 calc(var(--fh)*.025) 0 calc(var(--fh)*.033);background:var(--acc);color:#fff;font-weight:800;font-size:calc(var(--fh)*.028);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}',
+      '.dcs-gfx .g-et{display:flex;align-items:center;padding:0 calc(var(--fh)*.025);background:#fff;color:#141a2c;font-size:calc(var(--fh)*.022);font-weight:500;white-space:nowrap}',
+      '.dcs-gfx .g-tick{position:absolute;left:calc(var(--fh)*.039);right:calc(var(--fh)*.039);bottom:calc(var(--fh)*.033);height:calc(var(--fh)*.067*var(--tk,1));display:flex;align-items:stretch;border-radius:calc(var(--fh)*.017);overflow:hidden;' +
+        'background:color-mix(in srgb,var(--acc) 22%,#0d1020);color:#f3f4f8;box-shadow:0 calc(var(--fh)*.014) calc(var(--fh)*.033) rgba(0,0,0,.25);transform:translateY(calc(100% + var(--fh)*.06));opacity:0;transition:transform .6s cubic-bezier(.2,.8,.2,1),opacity .4s}',
+      '.dcs-gfx.on-ticker .g-tick{transform:none;opacity:1}',
+      '.dcs-gfx .g-tlogo{flex:none;display:flex;align-items:center;padding:0 calc(var(--fh)*.022);background:var(--acc);color:#fff;font-size:calc(var(--fh)*.017);font-weight:800;letter-spacing:.1em}',
+      '.dcs-gfx .g-tlogo:empty{display:none}',
+      '.dcs-gfx .g-tv{flex:1;min-width:0;overflow:hidden;display:flex;align-items:center}',
+      '.dcs-gfx .g-tv span{display:inline-block;white-space:nowrap;font-size:calc(var(--fh)*.025*var(--tk,1));transform:translateX(var(--gcw,100vw))}',
+      '@keyframes dcsGfxTick{from{transform:translateX(var(--gcw,100vw))}to{transform:translateX(-100%)}}',
+      '.dcs-gfx .g-soc{position:absolute;right:calc(var(--fh)*.039);bottom:calc(var(--fh)*.033);height:calc(var(--fh)*.067);display:flex;align-items:center;padding:0 calc(var(--fh)*.025);border-radius:999px;background:var(--acc);color:#fff;font-size:calc(var(--fh)*.024);font-weight:700;' +
+        'box-shadow:0 calc(var(--fh)*.014) calc(var(--fh)*.033) rgba(0,0,0,.25);transform:translateX(calc(100% + var(--fh)*.08));transition:transform .6s cubic-bezier(.2,.8,.2,1)}',
+      '.dcs-gfx.on-social .g-soc{transform:none}',
+      '.dcs-frame.dcs-anim .dcs-l3{z-index:5}',
+      '@media (prefers-reduced-motion:reduce){.dcs-tick span{animation:none;padding-left:0}.dcs-l3,.dcs-key,.dcs-set{transition:none}' +
+        '.dcs-gfx .g-pill,.dcs-gfx .g-tick,.dcs-gfx .g-soc{transition:opacity .4s}.dcs-gfx .g-tick,.dcs-gfx .g-soc{transform:none;opacity:0}.dcs-gfx.on-ticker .g-tick,.dcs-gfx.on-social .g-soc{opacity:1}}'
     ].join('\n');
     document.head.appendChild(st);
   }
@@ -10570,9 +10916,11 @@
     return b;
   }
 
-  async function _dotconfOpenBrandKit(orchestrator) {
+  async function _dotconfOpenBrandKit(orchestrator, opts) {
+    opts = opts || {};
     var conf = _getCurrentDotConf(orchestrator);
     if (!conf) return;
+    var before = _brandEffective(conf);   // to tell, after saving, what changed on air
     await _dotconfLoadBrand(orchestrator, true);
     _brandEnsureStyle();
     document.getElementById('dotconf-brand-editor')?.remove();
@@ -10602,7 +10950,7 @@
         '</div>' +
         '<div style="display:flex;gap:18px;padding:16px 20px;overflow:auto;flex-wrap:wrap;">' +
           '<div class="form" style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:12px;font-size:12px;"></div>' +
-          '<div style="flex:1.4 1 420px;min-width:0;display:flex;flex-direction:column;gap:6px;">' +
+          '<div style="flex:1.4 1 420px;min-width:0;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;align-self:flex-start;">' +
             '<div class="pv dcs-frame" style="width:100%;aspect-ratio:16/9;position:relative;overflow:hidden;border-radius:6px;box-shadow:0 0 0 1px #dfe6e9;">' +
               '<div class="dcs-stage"><div class="pv-tiles" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:4%;padding:0 8%;"></div></div>' +
             '</div>' +
@@ -10779,30 +11127,7 @@
       field('Stage background', bgSeg);
       image('Background image', 'bgImage', 'background', '');
       image('Frame overlay', 'overlay', 'overlay', 'Goes on top of everything, videos included. Use a PNG with a transparent background — e.g. a border, a corner logo or a sponsor badge. For a picture behind people, use Background image.');
-      slider('Header height', 'header', 18, _brandHeaderPct(kit));
-      slider('Footer height', 'footer', 12, _brandFooterPct(kit));
-      // Footer style
-      var fsSeg = document.createElement('div');
-      fsSeg.style.cssText = 'display:inline-flex;padding:2px;border-radius:8px;background:#f1f3f5;align-self:flex-start;';
-      fsSeg.setAttribute('role', 'group');
-      fsSeg.setAttribute('aria-label', 'Footer style');
-      var curFs = () => (kit.footer.style === 'accent' || kit.footer.style === 'light') ? kit.footer.style : 'block';
-      [['block', 'Brand block', 'Your handle in an accent block, ticker on a dark tinted band'],
-       ['accent', 'Full accent', 'Matches the header'],
-       ['light', 'Light', 'White band with an accent line — good over a busy background image']].forEach(([v, l, tip]) => {
-        var b = document.createElement('button');
-        b.type = 'button'; b.textContent = l; b.dataset.v = v; b.title = tip;
-        b.style.cssText = 'border:none;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;';
-        b.onclick = () => { kit.footer = Object.assign({}, kit.footer, { style: v }); paintFs(); render(); };
-        fsSeg.appendChild(b);
-      });
-      var paintFs = () => fsSeg.querySelectorAll('button').forEach(b => {
-        var on = b.dataset.v === curFs();
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        b.style.background = on ? '#fff' : 'transparent'; b.style.boxShadow = on ? '0 1px 2px rgba(0,0,0,.15)' : 'none';
-      });
-      paintFs();
-      field('Footer style', fsSeg);
+      graphicsSection();
       var tk = field('Footer ticker', text(kit.footer.ticker, 'Scrolling text — separate messages with · or |', 300));
       tk.oninput = () => { kit.footer.ticker = tk.value; render(); };
       var so = field('Social handle', text(kit.footer.social, '@yourchannel', 60));
@@ -10810,8 +11135,94 @@
       toggle('Name banner when someone comes on stage', kit.lowerThirds !== false, v => { kit.lowerThirds = v; render(); if (v) _brandLowerThird(pv, 'Joe Blow', 'Governor General'); });
     }
 
+    // ── Graphics: style, then the choices that go with it ──
+    function seg(options, cur, onPick, label) {
+      var sg = document.createElement('div');
+      sg.setAttribute('role', 'radiogroup'); sg.setAttribute('aria-label', label);
+      sg.style.cssText = 'display:inline-flex;padding:2px;border-radius:8px;background:#f1f3f5;align-self:flex-start;';
+      options.forEach(([v, l, aria]) => {
+        var b = document.createElement('button');
+        b.type = 'button'; b.textContent = l; b.setAttribute('role', 'radio');
+        if (aria) b.setAttribute('aria-label', aria);
+        var on = v === cur;
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+        b.style.cssText = 'border:none;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;' +
+          (on ? 'background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.15);color:#2d3436;' : 'background:transparent;color:#636e72;');
+        b.onclick = () => onPick(v);
+        sg.appendChild(b);
+      });
+      return sg;
+    }
+    function graphicsSection() {
+      var g = kit.graphics = Object.assign({ style: 'bands', pace: 'calm', tickerSize: 'm' }, kit.graphics);
+      var h = document.createElement('div');
+      h.id = 'dotconf-bk-graphics';
+      h.style.cssText = 'margin-top:6px;padding-top:12px;border-top:1px solid #eee;font-size:13px;font-weight:700;color:#2d3436;';
+      h.textContent = 'Graphics';
+      form.appendChild(h);
+      var redo = () => { buildForm(); render(); document.getElementById('dotconf-bk-graphics')?.scrollIntoView({ block: 'nearest' }); };
+      field('Style', seg([['bands', 'Static bands'], ['anim', 'Animated']], g.style, v => { g.style = v; redo(); }, 'Style'));
+      var hint = document.createElement('span');
+      hint.style.cssText = 'font-size:11px;color:#868e96;margin-top:-6px;';
+      hint.textContent = g.style === 'anim'
+        ? 'The stage fills the frame; the logo stays, and the show name, ticker and handle come and go by themselves.'
+        : 'A header and a footer stay on screen the whole show.';
+      form.appendChild(hint);
+      if (g.style === 'anim') {
+        field('Pace', seg([['calm', 'Calm'], ['lively', 'Lively']], g.pace, v => { g.pace = v; redo(); }, 'Pace'));
+      } else {
+        // Footer style as small pictures: easier to tell apart than three words.
+        var row = document.createElement('div');
+        row.setAttribute('role', 'radiogroup'); row.setAttribute('aria-label', 'Footer style');
+        row.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;';
+        var acc = kit.accent || BRAND_DEFAULT.accent;
+        var cur = kit.footer.style === 'accent' || kit.footer.style === 'light' ? kit.footer.style : 'block';
+        [['block', 'Brand block'], ['accent', 'Full accent'], ['light', 'Light']].forEach(([v, l]) => {
+          var b = document.createElement('button');
+          b.type = 'button'; b.setAttribute('role', 'radio');
+          var on = v === cur;
+          b.setAttribute('aria-checked', on ? 'true' : 'false');
+          b.style.cssText = 'all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:8px;font-size:11px;font-weight:600;color:#495057;text-align:center;' +
+            'border:2px solid ' + (on ? '#4c6ef5' : '#e9ecef') + ';';
+          var thumb = v === 'block'
+            ? '<span style="display:flex;height:18px;border-radius:3px;overflow:hidden;background:color-mix(in srgb,' + acc + ' 22%,#0d1020);"><i style="width:34%;background:' + acc + ';clip-path:polygon(0 0,100% 0,82% 100%,0 100%);"></i><i style="flex:1;margin:7px 6px;border-radius:2px;background:rgba(255,255,255,.55);"></i></span>'
+            : v === 'accent'
+            ? '<span style="display:flex;height:18px;border-radius:3px;overflow:hidden;background:' + acc + ';"><i style="flex:1;margin:7px 6px;border-radius:2px;background:rgba(255,255,255,.7);"></i><i style="width:22%;margin:4px 4px;border-radius:99px;background:rgba(0,0,0,.25);"></i></span>'
+            : '<span style="display:flex;height:18px;border-radius:3px;overflow:hidden;background:#fff;box-shadow:inset 0 2px 0 ' + acc + ',0 0 0 1px #e9ecef;"><i style="flex:1;margin:8px 6px 6px;border-radius:2px;background:#adb5bd;"></i><i style="width:22%;margin:8px 4px 6px;border-radius:2px;background:' + acc + ';"></i></span>';
+          b.innerHTML = thumb + '<span></span>';
+          b.lastChild.textContent = l;
+          b.onclick = () => { kit.footer = Object.assign({}, kit.footer, { style: v }); redo(); };
+          row.appendChild(b);
+        });
+        field('Footer style', row);
+        slider('Header height', 'header', 18, _brandHeaderPct(kit));
+        slider('Footer height', 'footer', 12, _brandFooterPct(kit));
+      }
+      field('Ticker text size', seg([['s', 'A−', 'Smaller'], ['m', 'A', 'Normal'], ['l', 'A+', 'Bigger']], g.tickerSize, v => { g.tickerSize = v; redo(); }, 'Ticker text size'));
+    }
+
+    // The preview plays a short loop of the animated pieces, so the style can be judged here.
+    var demoTimer = null;
     function render() {
       _brandApply(pv, Object.assign({}, kit, { fallbackName: conf.name || '' }));
+      var anim = kit.graphics && kit.graphics.style === 'anim';
+      clearInterval(demoTimer); demoTimer = null;
+      var box = pv.querySelector('.dcs-gfx');
+      if (!box) return;
+      box.classList.remove('on-ident', 'on-ticker', 'on-social');
+      if (!anim) return;
+      var t0 = Date.now(), step = () => {
+        var c = ((Date.now() - t0) / 1000) % (kit.graphics.pace === 'lively' ? 12 : 16);
+        var tick = c >= 4 && c < 10;
+        box.classList.toggle('on-ident', c < 3.2);
+        box.classList.toggle('on-social', c >= 10.6 && c < 14);
+        if (tick !== box.classList.contains('on-ticker')) {
+          box.classList.toggle('on-ticker', tick);
+          var tv = box.querySelector('.g-tv span');
+          if (tick && tv) { tv.style.setProperty('--gcw', box.querySelector('.g-tv').clientWidth + 'px'); tv.style.animation = 'none'; void tv.offsetWidth; tv.style.animation = 'dcsGfxTick 5.5s linear 0.3s 1 both'; }
+        }
+      };
+      step(); demoTimer = setInterval(step, 250);
     }
 
     function paintScope() {
@@ -10830,7 +11241,7 @@
       scope = b.dataset.v; kit = draftFor(scope); err.textContent = ''; paintScope(); buildForm(); render();
     });
 
-    var close = () => ov.remove();
+    var close = () => { clearInterval(demoTimer); ov.remove(); };
     ov.querySelector('.cancel').onclick = close;
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
     ov.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
@@ -10855,6 +11266,14 @@
           }
         }
         if (typeof orchestrator.showNotification === 'function') orchestrator.showNotification('Brand kit saved.');
+        // On air: a new style or pace restarts the rhythm; a changed piece comes out now.
+        var after = _brandEffective(conf), ga = _brandGfx(before), gb = _brandGfx(after);
+        var cue = gb.style !== 'anim' ? null
+          : (ga.style !== gb.style || ga.pace !== gb.pace) ? { restart: true }
+          : ((before.showName || '') !== (after.showName || '') || (before.episodeTitle || '') !== (after.episodeTitle || '')) ? { cue: 'ident' }
+          : ((before.footer.ticker || '') !== (after.footer.ticker || '')) ? { cue: 'ticker' }
+          : ((before.footer.social || '') !== (after.footer.social || '')) ? { cue: 'social' } : null;
+        if (cue && _dotconfCanRun(orchestrator)) _dotconfSetGraphics(orchestrator, cue);
         close();
       } catch (e) {
         console.error('[dotconf] brand kit save failed:', e);
@@ -10875,7 +11294,9 @@
     paintScope();
     buildForm();
     render();
-    ov.querySelector('.save').focus();
+    var gs = opts.section === 'graphics' && document.getElementById('dotconf-bk-graphics');
+    if (gs) { gs.scrollIntoView({ block: 'start' }); var first = form.querySelector('#dotconf-bk-graphics ~ label button'); if (first) first.focus(); else ov.querySelector('.save').focus(); }
+    else ov.querySelector('.save').focus();
   }
 
   // ─────────────────────────────────────────────────────────────────────────────

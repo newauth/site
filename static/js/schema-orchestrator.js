@@ -2942,6 +2942,7 @@ class SchemaOrchestrator {
         if (!field || field === 'timestamp') return null;
 
         const fieldDef = this.nativeEntities?.[childType]?.fields?.find(f => f.name === field);
+        if (sortConfig.type === 'field' && !fieldDef && field !== 'hit') return null;   // computed live (e.g. audioLevel) — no meaningful total
         if (fieldDef && fieldDef.type !== 'number' && field !== 'hit') return null;
 
         const total = sortConfig.type === 'aggregate'
@@ -4587,17 +4588,28 @@ class SchemaOrchestrator {
 	            <td align="center">
 	                <table width="600" cellpadding="0" cellspacing="0" style="background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);">
 	                    
-	                    <!-- Header -->
-	                    <tr>
-	                        <td style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 40px 30px; text-align: center;">
-	                            <h1 style="margin: 0; color: #ffffff; font-size: 28px; font-weight: 600;">
-	                                ${this.replaceTemplateVariables(config.headerTitle, templateData)}<span style="color: #ffd700;">.</span>apps
-	                            </h1>
-	                            <p style="margin: 10px 0 0 0; color: rgba(255, 255, 255, 0.9); font-size: 14px; letter-spacing: 1px; text-transform: uppercase;">
-	                                ${this.replaceTemplateVariables(config.headerSubtitle, templateData)}
-	                            </p>
-	                        </td>
-	                    </tr>
+                    <!-- Header -->
+                    <tr>
+                        <td bgcolor="#6f63d8" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 18px 24px 40px 24px;">
+                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse;">
+                                <tr>
+                                    <td align="left" style="padding: 0 0 22px 0; color: #ffffff; font-size: 15px; font-weight: 700; letter-spacing: 0.3px; line-height: 1;">
+                                        <span style="color: #ffd700;">.</span>apps
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td align="center" style="padding: 0 6px;">
+                                        <h1 style="margin: 0; color: #ffffff; font-size: 30px; font-weight: 700; line-height: 1.2;">
+                                            ${this.replaceTemplateVariables(config.headerTitle, templateData)}
+                                        </h1>
+                                        <p style="margin: 10px 0 0 0; color: rgba(255, 255, 255, 0.9); font-size: 14px; letter-spacing: 1px; text-transform: uppercase;">
+                                            ${this.replaceTemplateVariables(config.headerSubtitle, templateData)}
+                                        </p>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
 	                    
 	                    <!-- Body -->
 	                    <tr>
