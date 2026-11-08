@@ -195,7 +195,9 @@
   // SSE — lobby presence and in-call roster
   // ─────────────────────────────────────────────────────────────────────────────
 
+  var _afterLeaveTimer = null;   // the short "still watching" window after you leave a call
   function _openSSE(orchestrator, tenantId, dotconfDisplayID, participantDisplayID) {
+    clearTimeout(_afterLeaveTimer); _afterLeaveTimer = null;
     if (_sseSource) { _sseSource.close(); _sseSource = null; }
 
     // Build SSE URL with tenantId (needed by server to varruct entity paths)
@@ -245,6 +247,12 @@
       _dotconfEndingByMe = false;
       _dotconfRenderAutoEnd(orchestrator);
       if (typeof orchestrator.refreshContextBar === 'function') orchestrator.refreshContextBar();
+      // Watching only because we just left, and now the call is over: nothing more to wait for.
+      if (data.status === 'ended' && _afterLeaveTimer && !orchestrator._dotconfCallLive) {
+        clearTimeout(_afterLeaveTimer); _afterLeaveTimer = null;
+        var src = _sseSource;
+        setTimeout(() => { if (_sseSource === src && !orchestrator._dotconfCallLive) _closeSSE(); }, 1500);
+      }
     });
 
     _sseSource.addEventListener("conference.autoend", e => {
@@ -1585,6 +1593,22 @@
       _mySpeakingSec                  = 0;
       _videoSubscribedTier            = new Set();
       _initialNegotiationDone         = false;
+
+      // Keep watching briefly after leaving, so this page doesn't freeze on the moment
+      // you left (e.g. the host still shown as live after they end the call). Stops
+      // after 30 s, or as soon as the call ends. Only if we're still on this conference.
+      try {
+        var stillHere = conf && _getCurrentDotConf(orchestrator);
+        if (stillHere && stillHere.displayID === conf.displayID && !_sseSource) {
+          _openSSE(orchestrator, tenantId, conf.displayID, _getMyDotConfParticipantDisplayID(orchestrator) || null);
+          _afterLeaveTimer = setTimeout(() => {
+            _afterLeaveTimer = null;
+            if (!orchestrator._dotconfCallLive) _closeSSE();
+          }, 30000);
+        }
+      } catch (e) {
+        console.warn('[dotconf] could not keep watching after leaving:', e);
+      }
   }
    
    
@@ -1659,8 +1683,11 @@
       }
     };
     
+    // These fire for every network adapter / port that can't reach a STUN or TURN
+    // server (701 = no reply), even when another route connects fine. Not an error
+    // on their own — the connectionState log below says whether the call failed.
     _peerConnection.onicecandidateerror = (event) => {
-      console.error('[dotconf] ICE candidate error:', event.errorCode, event.errorText, event.url);
+      console.debug('[dotconf] ICE candidate error (usually harmless):', event.errorCode, event.errorText, event.url);
     };
    
     _peerConnection.onconnectionstatechange = () => {
@@ -7438,7 +7465,6 @@
   var _showSpot   = null;         // spotlighted participant (or PRES_ID): fills the stage, layout untouched
   var _showCues   = new Map();    // participantDisplayID → time they land on stage
   var _show       = null;         // live layer state while a show is on screen
-  var _showListenGreen = false;   // host: also hear the green room (off by default)
   var _showOrch   = null;         // orchestrator, for role checks outside a tick
 
   function _dotconfIsShow(conf) {
@@ -7481,7 +7507,7 @@
   function _dotconfSetSpotlight(pid) {
     if (_showSpot === pid) return;
     _showSpot = pid;
-    if (_show) { _show.greenSig = ''; _show.presSig = ''; _show.spotSig = ''; _showWake(); }
+    if (_show) { _show.greenSig = ''; _show.presSig = ''; _show.spotSig = null; _showWake(); }   // null, not '': '' is "no spotlight", so ending one would look unchanged and the pill would stay
   }
 
   // Spotlight someone on stage for everyone (null ends it). The server checks they're on stage.
@@ -7596,8 +7622,29 @@
       '#dotconf-show.narrow .dcs-gfxbox.paused{display:flex;order:-2}',   /* paused stays in sight on a phone */
       '#dotconf-show.narrow .dcs-room{order:-1;flex:none;min-height:0}',
       '#dotconf-show.narrow .dcs-room .dcs-list{flex:none}',
-      '#dotconf-show .dcs-hint{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);max-width:90%;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:7px 14px 7px 10px;border-radius:10px;background:#fff;border:1px dashed #91a7ff;color:#364fc7;font-size:12.5px;font-weight:600;box-shadow:0 4px 14px rgba(0,0,0,.12)}',
-      '#dotconf-show .dcs-hint::before{content:"i";flex:none;width:18px;height:18px;border-radius:50%;background:#4c6ef5;color:#fff;font:700 12px/18px Georgia,serif;text-align:center}',
+      // Host's empty-stage note: the one thing in the frame while nothing's on
+      '#dotconf-show .dcs-hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(340px,86%);box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;color:#1b2140}',
+      '#dotconf-show .dcs-hint .ic{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:#fff;color:#2f9e44;box-shadow:0 0 0 1px rgba(27,33,64,.08),0 6px 18px rgba(27,33,64,.10);margin-bottom:4px}',
+      '#dotconf-show .dcs-hint b{font-size:15px;font-weight:700;letter-spacing:.01em}',
+      '#dotconf-show .dcs-hint span{font-size:12.5px;line-height:1.45;color:#5b6283}',
+      '#dotconf-show.stage-dark .dcs-hint{color:#fff}',
+      '#dotconf-show.stage-dark .dcs-hint span{color:rgba(255,255,255,.72)}',
+      // While the stage is empty and nothing is recording, the host's own copy of the
+      // frame goes quiet — guests still see the full slate, and a recording does too.
+      '.dcs-frame.dcs-quiet .dcs-slate{opacity:0}',
+      '.dcs-frame.dcs-quiet>.dcs-hdr,.dcs-frame.dcs-quiet>.dcs-ftr,.dcs-frame.dcs-quiet>.dcs-gfx{opacity:.08}',
+      // Dark set: fading would show the pale page behind the band — dim it instead
+      '.dcs-frame.dcs-quiet.dcs-dark>.dcs-hdr,.dcs-frame.dcs-quiet.dcs-dark>.dcs-ftr{opacity:1;filter:grayscale(1) brightness(.2)}',
+      '.dcs-frame>.dcs-hdr,.dcs-frame>.dcs-ftr{transition:opacity .4s,filter .4s}',
+      // Recording an empty stage: the slate is on (it's being recorded), so the note
+      // drops to a small pill at the bottom instead of covering it.
+      '#dotconf-show .dcs-hint.low{top:auto;bottom:14%;transform:translateX(-50%);width:auto;max-width:90%;flex-direction:row;gap:8px;padding:6px 14px 6px 6px;border-radius:999px;background:#fff;box-shadow:0 4px 14px rgba(0,0,0,.18);text-align:left;white-space:nowrap}',
+      '#dotconf-show .dcs-hint.low .ic{width:26px;height:26px;margin:0;box-shadow:none;background:#ebfbee}',
+      '#dotconf-show .dcs-hint.low .ic svg{width:15px;height:15px}',
+      '#dotconf-show .dcs-hint.low b{font-size:12.5px}',
+      '#dotconf-show .dcs-hint.low span{display:none}',
+      '#dotconf-show.stage-dark .dcs-hint.low{color:#1b2140}',
+      '.dcs-frame .dcs-slate,.dcs-frame>.dcs-hdr,.dcs-frame>.dcs-ftr,.dcs-frame>.dcs-gfx{transition:opacity .4s}',
       '#dotconf-show .dcs-ctl{position:absolute;pointer-events:none;z-index:5}',
       '#dotconf-show .dcs-hover{position:absolute;display:none;border:2px dashed #4fd6c4;border-radius:10px;justify-content:center;align-items:flex-start}',
       '#dotconf-show .dcs-hover span{transform:translateY(-120%);font-size:11px;font-weight:600;color:#062b26;background:#4fd6c4;padding:3px 8px;border-radius:6px;white-space:nowrap}',
@@ -7623,11 +7670,6 @@
       '#dotconf-show .dcs-go{margin-left:auto;flex:none;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#4fd6c4;opacity:0}',
       '#dotconf-show .dcs-row:hover .dcs-go,#dotconf-show .dcs-row.on .dcs-go,#dotconf-show .dcs-row.cue .dcs-go{opacity:1}',
       '#dotconf-show .dcs-row.cue .dcs-go{color:#ffb35c}',
-      '#dotconf-show .dcs-listen{margin:auto 10px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#8d94ad}',
-      '#dotconf-show .dcs-listen button{all:unset;cursor:pointer;width:34px;height:20px;border-radius:999px;background:#323b58;position:relative;flex:none}',
-      '#dotconf-show .dcs-listen button::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .2s}',
-      '#dotconf-show .dcs-listen button[aria-checked="true"]{background:#4fd6c4}',
-      '#dotconf-show .dcs-listen button[aria-checked="true"]::after{transform:translateX(14px)}',
       // Presentation tile + tray
       '#dotconf-show .dcs-ptile{background:#000}',
       '#dotconf-show .dcs-ptile video{object-fit:contain}',
@@ -7745,12 +7787,46 @@
       '#dotconf-show .dcs-room .dcs-row:focus-visible{outline:2px solid #fff}',
       '#dotconf-show .dcs-room .dcs-row[aria-disabled="true"],#dotconf-show .dcs-room .dcs-row.off{opacity:.6}',
       '#dotconf-show .dcs-room .dcs-av{background-color:#146236;box-shadow:0 0 0 2px #4fb27a}',
+      // Talking in the green room: a ring the host can see even though they can't hear it
+      '#dotconf-show .dcs-room .dcs-av{transition:box-shadow .15s}',
+      '#dotconf-show .dcs-room .dcs-av.talk{box-shadow:0 0 0 2px #b2f2bb,0 0 0 6px rgba(178,242,187,.45)}',
       '#dotconf-show .dcs-room .dcs-row.on .dcs-av{box-shadow:0 0 0 2px #fff}',
-      '#dotconf-show .dcs-room .dcs-listen{margin:0;padding:8px 12px 10px;border-top:1px solid rgba(255,255,255,.18);color:#fff}',
-      '#dotconf-show .dcs-room .dcs-listen button{background:#146236;box-shadow:inset 0 0 0 1px #4fb27a}',
-      '#dotconf-show .dcs-room .dcs-listen button[aria-checked="true"]{background:#b2f2bb;box-shadow:none}',
-      '#dotconf-show .dcs-room .dcs-listen button[aria-checked="true"]::after{background:#146236}',
       '#dotconf-show .dcs-banner.green{background:#1b7f45;border:1px solid #2b9a5a;color:#fff}',
+      // A guest waiting off stage sits in a green room — literally; back to dark once live
+      '#dotconf-show{transition:background-color .5s}',
+      // Studio green (the chroma-key green); the note sits under the stage, where a waiting guest is looking
+      '#dotconf-show.in-green{background:#00b140}',
+      // The note floats over the bottom of the stage: inside it on desktop, overhanging on a phone
+      '#dotconf-show.in-green .dcs-banner{position:absolute;z-index:6;box-sizing:border-box;flex-direction:column;align-items:flex-start;gap:4px;padding:14px 18px 15px;border:1px solid rgba(255,255,255,.14);border-radius:16px;' +
+        'background:rgba(8,60,31,.86);-webkit-backdrop-filter:blur(12px) saturate(1.3);backdrop-filter:blur(12px) saturate(1.3);color:#fff;box-shadow:0 14px 36px rgba(0,30,12,.38);transition:opacity .3s}',
+      '#dotconf-show.in-green .dcs-banner>b{display:flex;align-items:center;gap:8px}',
+      '#dotconf-show.in-green .dcs-banner>b::before{content:"";width:8px;height:8px;border-radius:50%;background:#69db7c;box-shadow:0 0 0 0 rgba(105,219,124,.6);animation:dcs-gr 2.4s ease-out infinite}',
+      '@keyframes dcs-gr{0%{box-shadow:0 0 0 0 rgba(105,219,124,.55)}70%,100%{box-shadow:0 0 0 7px rgba(105,219,124,0)}}',
+      // Someone's on stage: just the title and who's with you, so the show stays visible
+      '#dotconf-show.in-green .dcs-banner.compact{flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:7px 8px 7px 14px;border-radius:999px}',
+      '#dotconf-show.in-green .dcs-banner.compact>span{display:none}',
+      '#dotconf-show.in-green .dcs-banner.compact>b{font-size:12.5px}',
+      '#dotconf-show.in-green .dcs-banner.compact .dcs-with{margin-top:0}',
+      '#dotconf-show.in-green .dcs-banner.compact .dcs-with[hidden]~*,#dotconf-show.in-green .dcs-banner.compact:has(.dcs-with[hidden]){padding-right:14px}',
+      '#dotconf-show.in-green .dcs-banner.sm{padding:11px 13px 12px}',
+      '#dotconf-show.in-green .dcs-banner.sm>b{font-size:13.5px}',
+      '#dotconf-show.in-green .dcs-banner.sm>span{font-size:12px;line-height:1.4}',
+      // Who else is waiting with you (guest view)
+      '#dotconf-show .dcs-with{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}',
+      '#dotconf-show .dcs-with[hidden]{display:none}',
+      '#dotconf-show .dcs-chip{display:flex;align-items:center;gap:6px;padding:2px 9px 2px 2px;border-radius:999px;background:rgba(255,255,255,.12);font-size:12px;font-weight:600;color:#fff}',
+      '#dotconf-show .dcs-chip i{width:22px;height:22px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-style:normal;font-size:9.5px;font-weight:700;color:#fff;background:#2a3350 center/cover;transition:box-shadow .15s}',
+      '#dotconf-show .dcs-chip.talk i{box-shadow:0 0 0 2px #b2f2bb,0 0 0 5px rgba(178,242,187,.4)}',
+      '#dotconf-show .dcs-chip em{font-style:normal;font-weight:500;opacity:.7}',
+      '#dotconf-show .dcs-banner.sm .dcs-chip{font-size:11px}',
+      // Big green room: the rest as overlapping faces, still one row
+      '#dotconf-show .dcs-with{flex-wrap:nowrap;align-items:center;overflow:hidden}',
+      '#dotconf-show .dcs-pile{display:flex;align-items:center;padding-left:6px}',
+      '#dotconf-show .dcs-pile i{width:22px;height:22px;margin-left:-6px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-style:normal;font-size:9px;font-weight:700;color:#fff;background:#2a3350 center/cover;box-shadow:0 0 0 2px rgba(8,60,31,.95);transition:box-shadow .15s}',
+      '#dotconf-show .dcs-pile i.talk{box-shadow:0 0 0 2px #b2f2bb,0 0 0 5px rgba(178,242,187,.4);position:relative;z-index:1}',
+      '#dotconf-show .dcs-pile b{margin-left:6px;font-size:11.5px;font-weight:600;color:rgba(255,255,255,.8);white-space:nowrap}',
+      '#dotconf-show.in-green .dcs-banner>b{font-size:14.5px;letter-spacing:.01em}',
+      '#dotconf-show.in-green .dcs-banner>span{font-size:13px;line-height:1.45;color:rgba(255,255,255,.86)}',
       '#dotconf-show .dcs-banner.green b{color:#fff}'
     ].join('\n');
     document.head.appendChild(st);
@@ -7791,7 +7867,6 @@
         '<section class="dcs-room" aria-label="Green room"><h3>Green room</h3>' +
         '<p>Click someone to put them on stage or take them off. People off stage hear the show but aren’t heard.</p>' +
         '<div class="dcs-list"></div>' +
-        '<div class="dcs-listen"><span>Hear the green room</span><button role="switch" aria-checked="false" aria-label="Hear the green room"></button></div>' +
         '</section></aside>' : '');
     document.body.appendChild(root);
     _brandEnsureStyle();
@@ -7830,16 +7905,6 @@
         var open = !root.classList.contains('ctl-open');
         root.classList.toggle('ctl-open', open);
         ctog.setAttribute('aria-expanded', open ? 'true' : 'false');
-      };
-      var lb = root.querySelector('.dcs-listen button');
-      if (_dotconfIAmProducer(orchestrator)) {   // managing the green room is the producer's job
-        _showListenGreen = true;
-        lb.setAttribute('aria-checked', 'true');
-      }
-      lb.onclick = () => {
-        _showListenGreen = !_showListenGreen;
-        lb.setAttribute('aria-checked', _showListenGreen ? 'true' : 'false');
-        _dotconfApplyAudioRouting();
       };
     }
     window.addEventListener('resize', _showWake);
@@ -7892,7 +7957,21 @@
       }
     }
 
+    var under = _show.root.classList.contains('in-green');
+    // Guest on a portrait phone: the call controls are always on screen there, so keep
+    // the bottom clear for them and put the stage at the top (the self view then sits
+    // just above the controls instead of under them).
+    var guestPhone = !_show.green && r.width < 700 && rootH > r.width;
+    var barH = _controlsBarEl ? (_controlsBarEl.offsetHeight || 56) : 0;
+    _show.root.style.paddingBottom = guestPhone && barH ? (barH + 24 + 10) + 'px' : '';
+    // ...and the stage (with the green room card hanging off it) centred in the space
+    // between the top bar and the self view.
+    var selfH = guestPhone && !_show.self.hidden ? (_show.self.offsetHeight || 113) + 12 + 12 : 0;
+    var cardHang = guestPhone && under ? Math.round((_show.banner.offsetHeight || 110) * 0.55) : 0;
+    _show.wrap.style.paddingBottom = guestPhone ? (selfH + cardHang) + 'px' : '';
+    _show.wrap.style.boxSizing = guestPhone ? 'border-box' : '';
     var wr = _show.wrap.getBoundingClientRect();
+    if (guestPhone) wr = { left: wr.left, top: wr.top, width: wr.width, height: Math.max(80, wr.height - selfH - cardHang) };
     var fw = Math.min(wr.width, wr.height * 16 / 9), fh = fw * 9 / 16;
     _show.frame.style.width = fw + 'px';
     _show.frame.style.height = fh + 'px';
@@ -7901,6 +7980,25 @@
     // the control layer sits exactly over the frame, but outside it
     var fr = _show.frame.getBoundingClientRect();
     Object.assign(_show.ctl.style, { left: (fr.left - wr.left) + 'px', top: (fr.top - wr.top) + 'px', width: fw + 'px', height: fh + 'px' });
+
+    // A guest's green room note floats over the bottom of the stage. Desktop: inside
+    // it, clear of the footer band. Phone: wider, overhanging the stage's bottom edge.
+    var bs = _show.banner.style;
+    if (!under) { bs.left = bs.top = bs.width = bs.maxWidth = ''; _show.banner.classList.remove('sm'); }
+    else {
+      var phone = fw < 520;
+      _show.banner.classList.toggle('sm', phone);
+      var rr = _show.root.getBoundingClientRect();
+      var compact = _show.banner.classList.contains('compact');
+      bs.maxWidth = (fw - 16) + 'px';
+      bs.width = compact ? 'auto' : (phone ? fw - 16 : Math.min(fw - 48, 620)) + 'px';
+      var w = _show.banner.offsetWidth || fw * 0.6;
+      bs.left = (fr.left - rr.left + (fw - w) / 2) + 'px';
+      var bh = _show.banner.offsetHeight || 80;
+      var top = phone ? fr.bottom - Math.min(bh * 0.45, fh * 0.3)       // overhang
+                      : fr.bottom - bh - Math.max(fh * 0.12, 24);      // above the footer band
+      bs.top = (top - rr.top) + 'px';
+    }
   }
 
   function _showWake() {
@@ -8019,29 +8117,60 @@
         sh.spotPill.hidden = !spotLive;
         sh.spotPill.querySelector('span').textContent = 'Spotlight on ' + spotName;
       }
-      if (!sh.hint) { sh.hint = document.createElement('div'); sh.hint.className = 'dcs-hint'; sh.ctl.appendChild(sh.hint); }
-      sh.hint.textContent = 'Stage is empty — bring people on from the green room, or put the presentation on';
+      if (!sh.hint) {
+        sh.hint = document.createElement('div');
+        sh.hint.className = 'dcs-hint';
+        sh.hint.innerHTML =
+          '<div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M16 9h5M18.5 6.5 21 9l-2.5 2.5"/></svg></div>' +
+          '<b>The stage is empty</b><span>Bring people on from the green room, or put the presentation on.</span>';
+        sh.ctl.appendChild(sh.hint);
+      }
       sh.hint.hidden = !stageEmpty;
+      // Quiet the slate on the host's screen — except while recording, since the
+      // recording is taken from this very frame.
+      sh.frame.classList.toggle('dcs-quiet', stageEmpty && !_recServer.active);
+      sh.hint.classList.toggle('low', !!_recServer.active);
+      sh.root.classList.toggle('stage-dark', sh.frame.classList.contains('dcs-dark'));
     }
 
     // Guest banner
     if (!sh.isHost) {
       var meOn = _showStage.includes(_cachedMyId);
+      // Off stage you're heard by everyone else off stage — hosts too, unless they're on stage.
       var sig = meOn ? 'live' : 'green';
       if (sig !== sh.bannerSig) {
         sh.bannerSig = sig;
         sh.banner.hidden = false;
         sh.banner.className = 'dcs-banner ' + sig;
+        sh.root.classList.toggle('in-green', !meOn);
+        _showPlace();
         sh.banner.innerHTML = meOn
           ? '<b>● You’re live on stage</b><span>Everyone in the show can see and hear you.</span>'
-          : '<b>You’re in the green room</b><span>Be ready — the host can bring you on stage at any moment. ' +
-            'You’ll get a 3-second countdown first. Until then you can hear the show, but nobody on stage can hear you.</span>';
+          : '<b>You’re in the green room</b><span>Be ready — the host can bring you on stage any time. ' +
+            'The host can hear you when they’re in the green room, but not while they’re on stage.</span>' +
+            '<div class="dcs-with" hidden></div>';
+        sh.withSig = null;
         _showPlace();
       }
     }
+    if (!sh.isHost && !_showStage.includes(_cachedMyId)) {
+      var compact = onStage.length > 0 || !!sh.pres;
+      if (sh.banner.classList.contains('compact') !== compact) { sh.banner.classList.toggle('compact', compact); _showPlace(); }
+      _showRenderWithYou(sh, s, byId, orchestrator);
+    }
+
 
     // Green room (host)
     if (sh.isHost) _showRenderGreen(sh, conf, liveIds, byId, s.hostDisplayID);
+    if (sh.isHost && sh.greenAv) {
+      // Any sound that sounds like speech (not only the sustained talk that grows a
+      // bubble): a quick "hello?" should show, so a dead mic is obvious before stage.
+      sh.greenAv.forEach((av, pid) => {
+        var talk = pid !== _cachedMyId && !_showStage.includes(pid) && !!_speakingStarted[pid];
+        if (av.classList.contains('talk') !== talk) av.classList.toggle('talk', talk);
+      });
+    }
 
     _showWake();
 
@@ -8054,10 +8183,37 @@
   // Shown on this screen only, beside the stage — never part of the stage or a recording.
   function _showSelfPreview(sh, show) {
     var track = show && _localStream && !_cameraOff ? _localStream.getVideoTracks()[0] : null;
-    sh.self.hidden = !track;
+    if (sh.self.hidden !== !track) { sh.self.hidden = !track; _showPlace(); }   // the phone layout makes room for it
     var v = sh.self.querySelector('video');
     if (!track) { if (sh.selfTrackId) { v.srcObject = null; sh.selfTrackId = null; } return; }
     if (sh.selfTrackId !== track.id) { v.srcObject = new MediaStream([track]); sh.selfTrackId = track.id; }
+  }
+
+  // Clicking a stage tile takes it off stage. With a mouse, hovering has already said
+  // so ("Send to green room"); a touch screen has no hover, so the first tap only
+  // says what a second tap will do — a stray touch mid-show shouldn't pull anyone off.
+  function _showTileTap(sh, el, armedLabel, act) {
+    el.addEventListener('pointerdown', e => { el._dcsPointer = e.pointerType; });
+    el.onclick = () => {
+      if (el._dcsPointer !== 'touch' && el._dcsPointer !== 'pen') return act();
+      var now = Date.now();
+      if (sh.armed === el && now - sh.armedAt < 3000) {
+        sh.armed = null; clearTimeout(sh.armTimer);
+        if (sh.hover && sh.hover.el === el) sh.hover = null;
+        _showWake();
+        return act();
+      }
+      sh.armed = el; sh.armedAt = now;
+      sh.hover = { el: el, label: armedLabel };
+      clearTimeout(sh.armTimer);
+      sh.armTimer = setTimeout(() => {
+        if (sh.armed !== el) return;
+        sh.armed = null;
+        if (sh.hover && sh.hover.el === el) sh.hover = null;
+        _showWake();
+      }, 3000);
+      _showWake();
+    };
   }
 
   function _showCreateTile(sh, pid, p, home) {
@@ -8073,7 +8229,7 @@
       el.setAttribute('role', 'button');
       el.setAttribute('tabindex', '0');
       el.setAttribute('aria-label', 'Send ' + name + ' to the green room');
-      el.onclick = () => _dotconfToggleStage(sh.orch, pid);
+      _showTileTap(sh, el, 'Tap again to send to green room', () => _dotconfToggleStage(sh.orch, pid));
       el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); _dotconfToggleStage(sh.orch, pid); } };
       el.onmouseenter = () => { sh.hover = { el: el, label: 'Send to green room' }; _showWake(); };
       el.onmouseleave = () => { if (sh.hover && sh.hover.el === el) sh.hover = null; _showWake(); };
@@ -8099,7 +8255,7 @@
       el.setAttribute('role', 'button');
       el.setAttribute('tabindex', '0');
       el.setAttribute('aria-label', 'Take the presentation off stage');
-      el.onclick = () => _dotconfToggleStage(sh.orch, PRES_ID);
+      _showTileTap(sh, el, 'Tap again to take off stage', () => _dotconfToggleStage(sh.orch, PRES_ID));
       el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); _dotconfToggleStage(sh.orch, PRES_ID); } };
       el.onmouseenter = () => { sh.hover = { el: el, label: 'Take off stage' }; _showWake(); };
       el.onmouseleave = () => { if (sh.hover && sh.hover.el === el) sh.hover = null; _showWake(); };
@@ -8140,9 +8296,14 @@
       (_showStage.includes(p.displayID) ? 1 : 0) + ':' + (_showCues.has(p.displayID) ? 1 : 0) + ':' + (p.name || '')).join('|');
     if (sig === sh.greenSig) return;
     sh.greenSig = sig;
+    // Where each row was, so moved rows can slide to their new place (on/off stage)
+    var before = new Map();
+    sh.list.querySelectorAll(':scope > .dcs-rw').forEach(r => before.set(r.dataset.pid, r.getBoundingClientRect().top));
     sh.list.innerHTML = '';
-    // In the call first (on stage, then off), then everyone else.
-    var rank = p => liveIds.has(p.displayID) ? (_showStage.includes(p.displayID) ? 0 : 1) : 2;
+    sh.greenAv = new Map();
+    // Waiting in the green room first (who's next is what the host looks for, and on a
+    // phone only the top few rows show), then on stage, then people not in the call.
+    var rank = p => liveIds.has(p.displayID) ? (_showStage.includes(p.displayID) ? 1 : 0) : 2;
     people.slice().sort((a, b) => rank(a) - rank(b)).forEach(p => {
       var pid = p.displayID, inCall = liveIds.has(pid), on = _showStage.includes(pid), cue = _showCues.has(pid);
       var row = document.createElement('button');
@@ -8156,6 +8317,7 @@
       var colour = _dotconfNameColor(name) || '#2a3350';
       row.innerHTML = '<div class="dcs-av"></div><div><div class="dcs-nm"></div><div class="dcs-st"></div></div><span class="dcs-go"></span>';
       var av = row.querySelector('.dcs-av');
+      if (inCall) sh.greenAv.set(pid, av);
       if (frozen) av.style.backgroundImage = 'url(' + frozen + ')'; else { av.textContent = initials; av.style.backgroundColor = colour; }
       row.querySelector('.dcs-nm').textContent = name + (pid === _cachedMyId ? ' (You)' : '');
       row.querySelector('.dcs-st').textContent = !inCall
@@ -8165,10 +8327,91 @@
       if (inCall) row.onclick = () => _dotconfToggleStage(sh.orch, pid);
       var wrapRow = document.createElement('div');
       wrapRow.className = 'dcs-rw';
+      wrapRow.dataset.pid = pid;
       wrapRow.appendChild(row);
       if (inCall && on) { wrapRow.classList.add('has-spot'); wrapRow.appendChild(_dotconfSpotButton(sh.orch, pid, name)); }
       if (_showSpot === pid) row.querySelector('.dcs-go').textContent = 'Spotlight';
       sh.list.appendChild(wrapRow);
+    });
+    // Slide: start each moved row at its old spot, then let it glide to the new one.
+    var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (before.size && !still) {
+      sh.list.querySelectorAll(':scope > .dcs-rw').forEach(r => {
+        var was = before.get(r.dataset.pid);
+        if (was == null) return;
+        var dy = was - r.getBoundingClientRect().top;
+        if (Math.abs(dy) < 2) return;
+        r.style.transition = 'none';
+        r.style.transform = 'translateY(' + dy + 'px)';
+        r.style.position = 'relative';
+        r.style.zIndex = dy < 0 ? '2' : '1';   // the row that moved on top of others stays above them
+        r.getBoundingClientRect();             // commit the start position
+        r.style.transition = 'transform .38s cubic-bezier(.2,.8,.2,1)';
+        r.style.transform = '';
+        setTimeout(() => { r.style.transition = ''; r.style.zIndex = ''; }, 420);
+      });
+    }
+  }
+
+  // Guest view: chips for everyone else waiting in the green room right now, with the
+  // same talk ring the host sees — voices you hear get a face. Producers aren't listed.
+  function _showRenderWithYou(sh, s, byId, orchestrator) {
+    var box = sh.banner.querySelector('.dcs-with');
+    if (!box) return;
+    var people = s.live.filter(p => p.displayID !== _cachedMyId && !_showStage.includes(p.displayID) &&
+                                    !_dotconfIsProducerPid(orchestrator, p.displayID));
+    var isHostPid = pid => pid === s.hostDisplayID || _dotconfRoleOf(orchestrator, pid) === 'host';
+    var sig = (sh.banner.classList.contains('sm') ? 's' : 'l') + '#' + people.map(p => p.displayID + ':' + (p.name || '')).join('|');
+    if (sig !== sh.withSig) {
+      sh.withSig = sig;
+      box.innerHTML = '';
+      sh.withChips = new Map();
+      var sorted = people.slice().sort((a, b) => (isHostPid(b.displayID) ? 1 : 0) - (isHostPid(a.displayID) ? 1 : 0));
+      // One row, always: a few with names, the rest as faces. Fewer names on a phone.
+      var named = sh.banner.classList.contains('sm') ? 2 : 5;
+      if (sorted.length <= named + 1) named = sorted.length;   // don't pile up a single face
+      var face = (p, el) => {
+        var name = p.name || 'Guest';
+        var frozen = _frozenFrames && _frozenFrames[p.displayID];
+        if (frozen) el.style.backgroundImage = 'url(' + frozen + ')';
+        else { el.textContent = name.split(' ').map(x => x[0] || '').join('').slice(0, 2).toUpperCase(); el.style.backgroundColor = _dotconfNameColor(name) || '#2a3350'; }
+      };
+      sorted.slice(0, named).forEach(p => {
+        var name = p.name || 'Guest';
+        var chip = document.createElement('span');
+        chip.className = 'dcs-chip';
+        chip.title = name;
+        chip.innerHTML = '<i></i><span></span>';
+        face(p, chip.querySelector('i'));
+        chip.querySelector('span').textContent = name.split(' ')[0];
+        if (isHostPid(p.displayID)) { var em = document.createElement('em'); em.textContent = 'host'; chip.appendChild(em); }
+        box.appendChild(chip);
+        sh.withChips.set(p.displayID, chip);
+      });
+      var rest = sorted.slice(named);
+      if (rest.length) {
+        var pile = document.createElement('span');
+        pile.className = 'dcs-pile';
+        rest.slice(0, 4).forEach(p => {
+          var f = document.createElement('i');
+          f.title = p.name || 'Guest';
+          face(p, f);
+          pile.appendChild(f);
+          sh.withChips.set(p.displayID, f);
+        });
+        if (rest.length > 4) {
+          var more = document.createElement('b');
+          more.textContent = '+' + (rest.length - 4);
+          pile.appendChild(more);
+        }
+        box.appendChild(pile);
+      }
+      box.hidden = people.length === 0;
+      _showPlace();
+    }
+    if (sh.withChips) sh.withChips.forEach((chip, pid) => {
+      var talk = !!_speakingStarted[pid];
+      if (chip.classList.contains('talk') !== talk) chip.classList.toggle('talk', talk);
     });
   }
 
@@ -9203,7 +9446,7 @@
   //
   // Sound is our own mix of the stage only: voices of people on stage, the
   // host's mic when they're on stage, and the presentation's sound. The green
-  // room is never in it, whatever "Hear the green room" is set to.
+  // room is never in it.
   //
   // Saved in pieces to IndexedDB as it goes (a long show never fills memory; a
   // crash leaves a recoverable file). Stop → downloads MP4 (or WebM).
@@ -10217,9 +10460,10 @@
   // Each remote participant's audio track plays through its own hidden <audio>
   // element, so it can be switched on or off per person:
   //   call mode — everyone audible
-  //   show mode — on-stage voices audible to all; green-room voices audible to
-  //               others in the green room, and to the host only if they turn on
-  //               "Hear the green room". The stage never hears the green room.
+  //   show mode — on-stage voices audible to all; off-stage voices audible to
+  //               everyone else off stage, hosts included (so a host who hasn't
+  //               gone on yet can greet people and check sound). Producers hear
+  //               everyone. The stage never hears the green room.
   // ─────────────────────────────────────────────────────────────────────────────
 
   var _audioEls = new Map();   // participantDisplayID → <audio>
@@ -10262,7 +10506,7 @@
   function _dotconfApplyAudioRouting() {
     var show = _showMode === 'show';
     var meOnStage = _showStage.includes(_cachedMyId);
-    var iAmHost = !!(_showOrch && _dotconfCanRun(_showOrch));
+    var iAmProducer = !!(_showOrch && _dotconfIAmProducer(_showOrch));
     var recording = !!_recServer.active;   // from the countdown on
     _audioEls.forEach((el, pid) => {
       var audible = true;
@@ -10272,7 +10516,7 @@
           // Producer: heard by everyone — except the stage while recording (cue cards instead)
           audible = !(recording && meOnStage);
         } else if (!theyOnStage) {
-          audible = iAmHost ? _showListenGreen : !meOnStage; // green room ↔ green room only
+          audible = iAmProducer || !meOnStage;   // off stage ↔ off stage; producers hear it all
         }
       }
       el.muted = !audible;
@@ -10781,6 +11025,13 @@
         'background:#141a2c;color:#fff;font-size:calc(var(--fh)*.021);font-weight:700;letter-spacing:.14em;text-transform:uppercase;text-shadow:none}',
       '.dcs-frame.dcs-dark .dcs-slate .soon{background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}',
       '.dcs-slate .soon i{width:calc(var(--fh)*.0125);height:calc(var(--fh)*.0125);border-radius:50%;background:var(--acc)}',
+      // Empty stage = the show's own set and graphics, with just a quiet "Starting soon".
+      // The logo / name / episode stay in the markup (and the brand kit) but aren't shown.
+      '.dcs-slate .lg,.dcs-slate .sn,.dcs-slate .bar,.dcs-slate .et{display:none!important}',
+      '.dcs-slate .soon{margin:0;background:transparent;color:rgba(20,26,44,.55);box-shadow:inset 0 0 0 max(1px,calc(var(--fh)*.0015)) rgba(20,26,44,.16);font-size:calc(var(--fh)*.019);font-weight:600}',
+      '.dcs-frame.dcs-dark .dcs-slate .soon,.dcs-stage.bg-image .dcs-slate .soon{background:transparent;color:rgba(255,255,255,.62);box-shadow:inset 0 0 0 max(1px,calc(var(--fh)*.0015)) rgba(255,255,255,.22)}',
+      '.dcs-slate .soon i{animation:dcs-soon 2.4s ease-in-out infinite}',
+      '@keyframes dcs-soon{0%,100%{opacity:1}50%{opacity:.35}}',
       // Header: accent with a slight shade towards the bottom
       '.dcs-hdr{flex:none;display:flex;align-items:center;gap:calc(var(--fh)*.025);padding:0 calc(var(--fh)*.039);overflow:hidden;color:#fff;' +
         'background:linear-gradient(180deg,var(--acc) 0%,color-mix(in srgb,var(--acc) 80%,#000) 100%);box-shadow:inset 0 calc(var(--fh)*-.003) 0 rgba(255,255,255,.16)}',
