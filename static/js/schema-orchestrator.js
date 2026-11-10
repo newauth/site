@@ -799,37 +799,49 @@ function installFork(orchestrator, appId) {
     }
 }
 
-async function showForkPreview(orchestrator, appId) {
-    if (document.getElementById('fork-preview')) return;
 
-    const parts = window.location.pathname.split('/').filter(Boolean);
-    const appIdx = parts.indexOf(appId);
-    const forkTokenIdx = parts.findIndex(p => p.startsWith('frk_'));
-    const pathIds = parts.slice(appIdx + 1, forkTokenIdx);
-    const sourcePath = [appId, ...pathIds].join('/');
+
+
+async function showForkPreview(orchestrator, appId, opts) {
+    if (document.getElementById('fork-preview')) return;
+    opts = opts || {};
+ 
+    let pathIds, sourcePath;
+    if (opts.sourcePath) {
+        sourcePath = opts.sourcePath;
+        pathIds = sourcePath.split('/').slice(1);
+    } else {
+        const parts = window.location.pathname.split('/').filter(Boolean);
+        const appIdx = parts.indexOf(appId);
+        const forkTokenIdx = parts.findIndex(p => p.startsWith('frk_'));
+        pathIds = parts.slice(appIdx + 1, forkTokenIdx);
+        sourcePath = [appId, ...pathIds].join('/');
+    }
+    const fromPage = !!opts.sourcePath;
+ 
     const entityType = orchestrator.currentApp.hierarchy[pathIds.length - 1];
     const entityConfig = orchestrator.currentApp.entityConfigs?.[entityType] || {};
     const entityLabel = entityConfig.name || entityType;
-
+    const noun = entityLabel.toLowerCase();
+ 
     let item;
     try {
         const res = await fetch(`/newauth/api/getappdata/${sourcePath}`, { credentials: 'include' });
         if (!res.ok) { _showForkError('This link is invalid or has expired.'); return; }
         const data = await res.json();
         item = data?.items?.[0];
-        
         if (!item) { _showForkError('This link is invalid or has expired.'); return; }
     } catch (err) {
         _showForkError('Could not load this item. Please try again.');
         return;
     }
-
+ 
     const forkAllowed = item.allowFork === true || item.allowFork === 'true';
     const explainer = entityConfig.forkExplainer
-        || `Get your own copy of this ${entityLabel.toLowerCase()} — ready to send to your own group.`;
+        || `Get your own copy of this ${noun} — ready to send to your own group.`;
     const optionsCaption = entityConfig.forkOptionsCaption
-        || `What's inside this ${entityLabel.toLowerCase()}`;
-
+        || `What's inside this ${noun}`;
+ 
     const allAnswers = item.answers || [];
     const MAX_PILLS = 8;
     const shownAnswers = allAnswers.slice(0, MAX_PILLS);
@@ -840,7 +852,33 @@ async function showForkPreview(orchestrator, appId) {
     const morePill = extraCount > 0
         ? `<span style="display:inline-block; color:#999; padding:3px 6px; font-size:12px;">+${extraCount} more</span>`
         : '';
-
+ 
+    let bodyHTML;
+    if (forkAllowed) {
+        bodyHTML = `
+            ${shownAnswers.length > 0 ? `
+                <div style="font-size:12px; color:#999; margin-bottom:8px;">${optionsCaption}</div>
+                <div style="margin-bottom:18px;">${pillHTML}${morePill}</div>
+            ` : ''}
+            <div class="sp-agent-card" style="font-size:13px; color:#555; line-height:1.5; margin-bottom:16px;">
+                ${explainer}
+            </div>
+            <button class="sp-add-btn" id="fork-add-btn" style="width:100%; padding:12px; border:none; border-radius:8px; color:white; font-weight:600; cursor:pointer; background:linear-gradient(135deg,#667eea,#764ba2aa); margin-bottom:8px;">
+                ✨ Make this your ${noun} →
+            </button>
+            <button class="sp-skip" id="fork-skip-btn" style="width:100%; padding:10px; border:none; background:none; color:#999; cursor:pointer; font-size:13px;">Maybe later</button>`;
+    } else {
+        bodyHTML = `
+            ${shownAnswers.length > 0 ? `
+                <div style="font-size:12px; color:#999; margin-bottom:8px;">${optionsCaption}</div>
+                <div style="margin-bottom:18px;">${pillHTML}${morePill}</div>
+            ` : ''}
+            <div style="font-size:13px; color:#888; text-align:center; line-height:1.5; margin-bottom:12px;">
+                The owner of this ${noun} has turned off copying.
+            </div>
+            <button class="sp-skip" id="fork-skip-btn" style="width:100%; padding:10px; border:1px solid #ddd; background:white; color:#555; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600;">Close</button>`;
+    }
+ 
     const overlay = document.createElement('div');
     overlay.id = 'fork-preview';
     overlay.style.cssText = `
@@ -853,68 +891,58 @@ async function showForkPreview(orchestrator, appId) {
         justify-content: center;
     `;
     overlay.innerHTML = `
-        <div class="sp-card" style="background:white; border-radius:12px; box-shadow:0 8px 32px rgba(0,0,0,0.2); max-width:380px; width:90%; overflow:hidden;">
+        <div class="sp-card" role="dialog" aria-label="Make this your ${noun}" style="background:white; border-radius:12px; box-shadow:0 8px 32px rgba(0,0,0,0.2); max-width:380px; width:90%; overflow:hidden;">
             <div class="sp-banner" style="background:linear-gradient(135deg,#667eea 0%,#764ba2 100%); padding:24px 20px; color:white;">
                 <div class="sp-banner-icon" style="background:rgba(255,255,255,0.2); width:40px; height:40px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:20px; margin-bottom:10px;">✨</div>
                 <div class="sp-banner-title" style="font-size:18px; font-weight:700;">${item.name || entityLabel}</div>
                 <div class="sp-banner-sub" style="font-size:13px; opacity:0.85; margin-top:2px;">${entityLabel} · a newauth .app</div>
             </div>
-            <div class="sp-body" style="padding:20px;">
-                ${shownAnswers.length > 0 ? `
-                    <div style="font-size:12px; color:#999; margin-bottom:8px;">${optionsCaption}</div>
-                    <div style="margin-bottom:18px;">${pillHTML}${morePill}</div>
-                ` : ''}
-                ${forkAllowed ? `
-                    <div class="sp-agent-card" style="font-size:13px; color:#555; line-height:1.5; margin-bottom:16px;">
-                        ${explainer}
-                    </div>
-                    <button class="sp-add-btn" id="fork-add-btn" style="width:100%; padding:12px; border:none; border-radius:8px; color:white; font-weight:600; cursor:pointer; background:linear-gradient(135deg,#667eea,#764ba2aa); margin-bottom:8px;">
-                        ✨ Make this your ${entityLabel.toLowerCase()} →
-                    </button>
-                    <button class="sp-skip" id="fork-skip-btn" style="width:100%; padding:10px; border:none; background:none; color:#999; cursor:pointer; font-size:13px;">Maybe later</button>
-                ` : `
-                    <div style="font-size:13px; color:#888; text-align:center; line-height:1.5; margin-bottom:12px;">
-                        The owner of this ${entityLabel.toLowerCase()} has turned off copying.
-                    </div>
-                    <button class="sp-skip" id="fork-skip-btn" style="width:100%; padding:10px; border:1px solid #ddd; background:white; color:#555; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600;">Close</button>
-                `}
-            </div>
+            <div class="sp-body" style="padding:20px;">${bodyHTML}</div>
         </div>`;
     document.body.appendChild(overlay);
-
-    document.getElementById('fork-add-btn').addEventListener('click', async () => {
+ 
+    const close = () => {
         overlay.remove();
-
-        // Check for an existing saved context RIGHT NOW, at click time —
-        // not inside init(), which already ran before this click happened.
-        const savedContexts = orchestrator.getLastViewedContext(appId);
-        const savedContext = savedContexts?.[0];
-
-        if (savedContext?.path?.length > 0) {
-            // Existing user — fork directly into their existing space
-            const targetTenantId = savedContext.path[0];
-            await orchestrator._showCenterStatus(`Adding imported ${entityLabel.toLowerCase()}${item.name ? ' - ' + item.name : ''} to your space`);
+        document.removeEventListener('keydown', onEsc, true);
+    };
+    const onEsc = (e) => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onEsc, true);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+ 
+    // ── Make it yours ──
+    document.getElementById('fork-add-btn')?.addEventListener('click', async () => {
+        close();
+ 
+        // Your own space, if this browser has one for this app — checked at click time.
+        // A context whose first segment is a hash is a page you VISITED (someone else's).
+        const savedContexts = orchestrator.getLastViewedContext(appId) || [];
+        const ownContext = savedContexts.find(c =>
+            c && Array.isArray(c.path) && c.path.length > 0 && orchestrator.isRealUuid(c.path[0]));
+ 
+        if (ownContext) {
+            const targetTenantId = ownContext.path[0];
+            await orchestrator._showCenterStatus(`Adding imported ${noun}${item.name ? ' - ' + item.name : ''} to your space`);
             try {
-                const forkRes = await fetch('/newauth/api/forkentity', {
+                const res = await fetch('/newauth/api/forkentity', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ appId, sourcePath, targetTenantId })
-                }).then(r => r.json());
-
-                if (forkRes?.newId) {
-                    const childType = orchestrator.currentApp.hierarchy[1];
-                    const rawCreatorSegment = { id: targetTenantId }; 
-                    const newPollSegment = { id: forkRes.newId, displayID: forkRes.newDisplayId, entityType: childType };
-                    const finalUrl = orchestrator.getAppUrl([rawCreatorSegment, newPollSegment]);
-                    console.log('[fork-existing] targetTenantId:', targetTenantId, '| finalUrl:', finalUrl);
-                    window.location.href = finalUrl;
+                });
+                const forkRes = await res.json().catch(() => ({}));
+                if (!res.ok || !forkRes?.newId) {
+                    orchestrator.showNotification('⚠️ ' + (forkRes?.error || 'Could not copy this.'), 'warning');
+                    return;
                 }
+                const childType = orchestrator.currentApp.hierarchy[1];
+                const rawCreatorSegment = { id: targetTenantId };
+                const newSegment = { id: forkRes.newId, displayID: forkRes.newDisplayId, entityType: childType };
+                window.location.href = orchestrator.getAppUrl([rawCreatorSegment, newSegment]);
             } catch (e) {
                 console.warn('[fork] fork-into-existing-space failed:', e);
                 orchestrator.showNotification('⚠️ Could not copy this.', 'warning');
             }
         } else {
-            // No existing space — go through tenant creation, same as before
+            // No space of your own on this browser — create one, then the copy lands in it
             window._pendingFork = { sourcePath, appId, entityName: item.name };
             orchestrator.data = { items: [] };
             orchestrator.currentPath = [];
@@ -923,13 +951,16 @@ async function showForkPreview(orchestrator, appId) {
             orchestrator.showCreateTenantOption();
         }
     });
-    
-    document.getElementById('fork-skip-btn').addEventListener('click', () => {
-        overlay.remove();
+ 
+    document.getElementById('fork-skip-btn')?.addEventListener('click', () => {
+        close();
+        if (fromPage) return;
         window.history.replaceState({}, '', `/.apps/${appId}`);
         orchestrator.render();
     });
 }
+window.showForkPreview = showForkPreview;
+
 
 function _showForkError(message) {
     const overlay = document.createElement('div');
@@ -1275,39 +1306,34 @@ class SchemaOrchestrator {
 		            const targetId = urlInfo.pathIds[0];
 
 		            // ✅ Access validation for non-owners
-					if (!isowner) {
-					    const hasRealUuid = this.isRealUuid(targetId);
-					    if (!hasRealUuid) {
-					        const savedContexts = this.getLastViewedContext(urlInfo.appId);
-					        const savedContext = savedContexts?.[0];
-					        let canAccess = false;
-					 
-					        if (savedContext) {
-					            const savedId = savedContext.path[0];
-					            const creatorMatches = savedId === targetId ||
-					                (savedId.includes('-') && this.db.hashUUID(savedId) === targetId);
-					 
-					            if (creatorMatches) {
-					                // For depth-1 (creator root) access, require ownership proof:
-					                // either isOwnerAccess flag (data owner) or a depth-1 saved path.
-					                // A poll voter's savedContext has path.length >= 2 and no
-					                // isOwnerAccess — they should not reach the creator root.
-					                const entitledToDepth1 = savedContext.isOwnerAccess === true ||
-					                    savedContext.path.length === 1;
-					 
-					                if (entitledToDepth1) {
-					                    canAccess = true;
-					                }
-					            }
-					        }
-					 
-					        if (!canAccess) {
-					            this.showNotification('Access restricted: You cannot view this page.', 'error');
-					            return;
-					        }
-					    }
-					}
+                   if (!isowner) {
+                       const hasRealUuid = this.isRealUuid(targetId);
+                       if (!hasRealUuid) {
+                           const savedContexts = this.getLastViewedContext(urlInfo.appId) || [];
+                           // Any saved context for THIS workspace that proves ownership — not just the
+                           // most recent one. (A poll voter's context has path.length >= 2 and no
+                           // isOwnerAccess — they still can't reach the creator root.)
+                           const canAccess = savedContexts.some(ctx => {
+                               const savedId = ctx?.path?.[0];
+                               if (!savedId) return false;
+                               const creatorMatches = savedId === targetId ||
+                                   (savedId.includes('-') && this.db.hashUUID(savedId) === targetId);
+                               const entitledToDepth1 = ctx.isOwnerAccess === true || ctx.path.length === 1;
+                               return creatorMatches && entitledToDepth1;
+                           });
 
+                           if (!canAccess) {
+                               // (your current "not yours" handling — e.g. the create-workspace offer)
+                               this.showNotification('This space belongs to someone else.', 'info');
+                               this.data = { items: [] };
+                               this.currentPath = [];
+                               this.render();
+                               this.updateBreadcrumb();
+                               this.showCreateTenantOption();
+                               return;
+                           }
+                       }
+                   }
 
 					await this.loadAppSelector();
 					 
@@ -1328,6 +1354,16 @@ class SchemaOrchestrator {
 					this.data = await this.db.getAppData(this.currentApp.id, [_tenantIdForFetch],
 					                { bypassCache: true } );
 
+                    if (this.isRealUuid(_tenantIdForFetch)) {
+                        const regKey = 'tenant-registered:' + this.currentApp.id + ':' + targetId;
+                        try {
+                            if (!sessionStorage.getItem(regKey)) {
+                                sessionStorage.setItem(regKey, '1');
+                                fetch(`/newauth/api/registertenant?appId=${encodeURIComponent(this.currentApp.id)}&tenantId=${encodeURIComponent(_tenantIdForFetch)}`,
+                                      { method: 'POST' }).catch(() => {});
+                            }
+                        } catch (_) { }
+                    }
 					
 					console.log('[TTT init] this.data after fetch:', JSON.stringify(this.data).substring(0, 300));
 					
@@ -1803,105 +1839,175 @@ class SchemaOrchestrator {
 		}
         
         async showForkLinkModal() {
-            const depth = this.currentPath.length;
-            if (depth === 0) {
-                this.showNotification('Open something first to fork it.', 'error');
-                return;
-            }
-
-            const entityType = this.currentApp?.hierarchy?.[depth - 1];
-            const entityConfig = this.currentApp?.entityConfigs?.[entityType];
-            if (!entityConfig?.forkable) {
-                this.showNotification(`${entityConfig?.name || entityType || 'This'} can't be forked.`, 'error');
-                return;
-            }
-
-            const entityLabel = entityConfig?.name || entityType || 'poll';
-
-            const item = this._getCurrentPoll
-                ? this._getCurrentPoll()
-                : (this._currentPoll
-                    || this.data?.items?.find(i => i.entityType === entityType)
-                    || this.data?.items?.[0]?.[this.currentApp.entityConfigs[this.currentApp.hierarchy[depth-2]]?.childrenField]?.find(c =>
-                        c.ID === this.currentPath[depth-1]?.id || c.displayID === this.currentPath[depth-1]?.displayID)
-                    || this.data?.items?.[0]);
-
-            if (!item) {
-                this.showNotification('Nothing to fork yet.', 'error');
-                return;
-            }
-
-            if (item.allowFork !== true && item.allowFork !== 'true') {
-                if (!this.isDataOwner()) {
-                    this.showNotification("The poll owner hasn't allowed copies of this poll.", 'info');
-                    return;
+                    const depth = this.currentPath.length;
+                    if (depth === 0) {
+                        this.showNotification('Open something first to fork it.', 'error');
+                        return;
+                    }
+         
+                    const entityType = this.currentApp?.hierarchy?.[depth - 1];
+                    const entityConfig = this.currentApp?.entityConfigs?.[entityType];
+                    if (!entityConfig?.forkable) {
+                        this.showNotification(`${entityConfig?.name || entityType || 'This'} can't be forked.`, 'error');
+                        return;
+                    }
+         
+                    const entityLabel = entityConfig?.name || entityType || 'item';
+                    const noun = entityLabel.toLowerCase();
+         
+                    // The item in focus — the same lookup the fork button's visibility uses.
+                    const atPath = c => c && (c.ID === this.currentPath[depth-1]?.id ||
+                                              c.displayID === this.currentPath[depth-1]?.displayID);
+                    const item = (this.currentApp?.id === 'poll' && typeof this._getCurrentPoll === 'function' && this._getCurrentPoll())
+                        || (typeof this._getWatermarkFocusEntity === 'function' && this._getWatermarkFocusEntity())
+                        || this.data?.items?.find(atPath)
+                        || this.data?.items?.[0]?.[this.currentApp.entityConfigs[this.currentApp.hierarchy[depth-2]]?.childrenField]?.find(atPath)
+                        || null;
+         
+                    if (!item) {
+                        this.showNotification('Nothing to fork yet.', 'error');
+                        return;
+                    }
+         
+                    const appId = this.currentApp.id;
+                    const tenantDisplayId = this.currentPath[0]?.displayID;
+                    const isOwner = this.isDataOwner();
+         
+                    // ── Guests: straight to "Make this your …" ──
+                    if (!isOwner) {
+                        if (!this._forkAllowedFor(item)) {
+                            this.showNotification(`The owner hasn't allowed copies of this ${noun}.`, 'info');
+                            return;
+                        }
+                        if (typeof showForkPreview === 'function') {
+                            showForkPreview(this, appId, { sourcePath: [appId, tenantDisplayId, item.displayID].join('/') });
+                        }
+                        return;
+                    }
+         
+                    // ── Owner ──
+                    // Saves allowFork on the item. Children (and poll's votes) are left out of
+                    // the write, as before.
+                    const itemPath = ['apps', appId,
+                        this.currentPath[0].id || this.currentPath[0].displayID, item.displayID].join('/');
+                    const saveAllow = async (on) => {
+                        const childrenField = entityConfig.childrenField;
+                        const meta = { ...item, allowFork: on ? 'true' : 'false' };
+                        if (childrenField) delete meta[childrenField];
+                        delete meta.answers; delete meta.votes;   // poll: never written back from here
+                        await this.db.saveEntityData(itemPath, meta, true);
+                        item.allowFork = on ? 'true' : 'false';
+                        this._updateShareButtonVisibility();
+                    };
+         
+                    // Never decided: the owner asking for a copy link is the consent (as before).
+                    // Decided "off": open the panel with the switch off — don't override them.
+                    const decided = item.allowFork !== undefined && item.allowFork !== null && item.allowFork !== '';
+                    if (!decided && !this._forkAllowedFor(item)) {
+                        try {
+                            await saveAllow(true);
+                            this.showNotification(`Copy links turned on for this ${noun}. You can turn them off right here.`, 'info', 5000);
+                        } catch (e) {
+                            this.showNotification('Could not turn on copy links.', 'error');
+                            return;
+                        }
+                    }
+         
+                    const existing = document.getElementById('fork-link-modal-backdrop');
+                    if (existing) existing.remove();
+         
+                    const forkUrl = `${window.location.origin}/.apps/${appId}/${tenantDisplayId}/${item.displayID}/frk_${item.displayID}`;
+                    const neverCopied = entityConfig.forkNeverCopied || '';   // optional appschema text
+                    let allowNow = this._forkAllowedFor(item);
+         
+                    const backdrop = document.createElement('div');
+                    backdrop.id = 'fork-link-modal-backdrop';
+                    backdrop.style.cssText = `
+                        position: fixed;
+                        top: 0; left: 0; right: 0; bottom: 0;
+                        background: rgba(0,0,0,0.4);
+                        z-index: 10000;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                    `;
+                    backdrop.innerHTML = `
+                        <div id="fork-link-modal" role="dialog" aria-label="Share a ${noun} people can make their own" style="
+                            background: white;
+                            border-radius: 12px;
+                            box-shadow: 0 8px 32px rgba(0,0,0,0.2);
+                            max-width: 420px;
+                            width: 90%;
+                            padding: 0;
+                            overflow: hidden;
+                        ">
+                            <div class="sm-header" style="display:flex; align-items:center; gap:12px; padding:20px 20px 0;">
+                                <div class="sm-icon" style="background:#667eea18;border:1px solid #667eea33; width:36px; height:36px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:18px;">✨</div>
+                                <div><div class="sm-title" style="font-weight:600; font-size:16px;">Share a ${noun} people can make their own</div></div>
+                            </div>
+                            <div class="sm-body" style="padding:16px 20px 20px;">
+                                <div id="fork-on-part">
+                                    <div class="sm-url-row" style="display:flex; gap:8px; align-items:center; margin-bottom:12px;">
+                                        <div class="sm-url-text" id="fork-url-text" style="flex:1; font-size:12px; color:#555; word-break:break-all; background:#f8f8f8; padding:8px 10px; border-radius:6px;">${forkUrl}</div>
+                                        <button class="sm-copy-btn" id="fork-copy-btn" style="padding:8px 14px; border:1px solid #667eea; background:white; color:#667eea; border-radius:6px; cursor:pointer; font-weight:600; white-space:nowrap;">Copy</button>
+                                    </div>
+                                    <div class="sm-note" style="font-size:12px; color:#888; margin-bottom:6px; line-height:1.4;">
+                                        Anyone with this link can create their own independent copy — not connected to yours.
+                                    </div>
+                                    ${neverCopied ? `<div class="sm-note" style="font-size:12px; color:#888; line-height:1.4;">Never copied: ${neverCopied}.</div>` : ''}
+                                </div>
+                                <div id="fork-off-part" style="font-size:13px; color:#666; line-height:1.45; background:#f8f8f8; border-radius:6px; padding:10px 12px;">
+                                    Copying is off — nobody can make a copy of this ${noun}, and the copy button is hidden from visitors.
+                                </div>
+                                <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin:14px 0; padding-top:12px; border-top:1px solid #f0f0f0; font-size:14px; font-weight:600; color:#333; cursor:pointer;">
+                                    <span>Allow copies</span>
+                                    <button type="button" id="fork-allow-switch" role="switch" style="all:unset; cursor:pointer; width:40px; height:24px; border-radius:999px; position:relative; flex:none; transition:background .15s;">
+                                        <i style="position:absolute; top:3px; width:18px; height:18px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.2); transition:left .15s;"></i>
+                                    </button>
+                                </label>
+                                <div id="fork-allow-err" role="alert" style="font-size:12px; color:#e03131; margin:-8px 0 8px;"></div>
+                                <button class="sm-close" id="fork-close-btn" style="width:100%; padding:10px; border:none; background:#667eea; color:white; border-radius:6px; cursor:pointer; font-weight:600;">Done</button>
+                            </div>
+                        </div>`;
+                    document.body.appendChild(backdrop);
+         
+                    const sw = backdrop.querySelector('#fork-allow-switch');
+                    const knob = sw.querySelector('i');
+                    const paint = (on) => {
+                        sw.setAttribute('aria-checked', String(on));
+                        sw.style.background = on ? '#667eea' : '#ced4da';
+                        knob.style.left = on ? '19px' : '3px';
+                        backdrop.querySelector('#fork-on-part').style.display = on ? '' : 'none';
+                        backdrop.querySelector('#fork-off-part').style.display = on ? 'none' : '';
+                    };
+                    paint(allowNow);
+                    sw.addEventListener('click', async (e) => {
+                        e.preventDefault();
+                        const next = !allowNow;
+                        const err = backdrop.querySelector('#fork-allow-err');
+                        paint(next); sw.disabled = true; err.textContent = '';
+                        try { await saveAllow(next); allowNow = next; }
+                        catch (ex) { paint(allowNow); err.textContent = 'Could not change it — please try again.'; }
+                        sw.disabled = false;
+                    });
+         
+                    const close = () => { backdrop.remove(); document.removeEventListener('keydown', onEsc, true); };
+                    const onEsc = (e) => { if (e.key === 'Escape') close(); };
+                    document.addEventListener('keydown', onEsc, true);
+                    backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+         
+                    backdrop.querySelector('#fork-copy-btn').addEventListener('click', () => {
+                        navigator.clipboard.writeText(forkUrl).then(() => {
+                            const btn = backdrop.querySelector('#fork-copy-btn');
+                            btn.textContent = 'Copied ✓';
+                            setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
+                        });
+                    });
+                    backdrop.querySelector('#fork-close-btn').addEventListener('click', close);
                 }
-                // Owner asking for a copy link is the consent — enable it, no prompt
-                item.allowFork = 'true';
-                const { answers, votes, ...meta } = item;
-                const pollPath = ['apps', this.currentApp.id,
-                    this.currentPath[0].id || this.currentPath[0].displayID, item.displayID].join('/');
-                await this.db.saveEntityData(pollPath, meta, true);
-                this._updateShareButtonVisibility();
-                this.showNotification('Copy links turned on for this poll (was off). Turn off anytime in poll settings.', 'info', 5000);
-            }
+         
 
-            const existing = document.getElementById('fork-link-modal-backdrop');
-            if (existing) existing.remove();
 
-            const tenantId = this.currentPath[0]?.displayID;
-            const appId = this.currentApp.id;
-            const forkUrl = `${window.location.origin}/.apps/${appId}/${tenantId}/${item.displayID}/frk_${item.displayID}`;
-
-            const backdrop = document.createElement('div');
-            backdrop.id = 'fork-link-modal-backdrop';
-            backdrop.style.cssText = `
-                position: fixed;
-                top: 0; left: 0; right: 0; bottom: 0;
-                background: rgba(0,0,0,0.4);
-                z-index: 10000;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-            `;
-            backdrop.innerHTML = `
-                <div id="fork-link-modal" style="
-                    background: white;
-                    border-radius: 12px;
-                    box-shadow: 0 8px 32px rgba(0,0,0,0.2);
-                    max-width: 420px;
-                    width: 90%;
-                    padding: 0;
-                    overflow: hidden;
-                ">
-                    <div class="sm-header" style="display:flex; align-items:center; gap:12px; padding:20px 20px 0;">
-                        <div class="sm-icon" style="background:#667eea18;border:1px solid #667eea33; width:36px; height:36px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:18px;">✨</div>
-                        <div><div class="sm-title" style="font-weight:600; font-size:16px;">Share a ${entityLabel.toLowerCase()} people can make their own</div></div>
-                    </div>
-                    <div class="sm-body" style="padding:16px 20px 20px;">
-                        <div class="sm-url-row" style="display:flex; gap:8px; align-items:center; margin-bottom:12px;">
-                            <div class="sm-url-text" id="fork-url-text" style="flex:1; font-size:12px; color:#555; word-break:break-all; background:#f8f8f8; padding:8px 10px; border-radius:6px;">${forkUrl}</div>
-                            <button class="sm-copy-btn" id="fork-copy-btn" style="padding:8px 14px; border:1px solid #667eea; background:white; color:#667eea; border-radius:6px; cursor:pointer; font-weight:600; white-space:nowrap;">Copy</button>
-                        </div>
-                        <div class="sm-note" style="font-size:12px; color:#888; margin-bottom:16px; line-height:1.4;">
-                            Anyone with this link can create their own independent copy — not
-                            connected to yours.
-                        </div>
-                        <button class="sm-close" id="fork-close-btn" style="width:100%; padding:10px; border:none; background:#667eea; color:white; border-radius:6px; cursor:pointer; font-weight:600;">Done</button>
-                    </div>
-                </div>`;
-            document.body.appendChild(backdrop);
-            backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.remove(); });
-
-            backdrop.querySelector('#fork-copy-btn').addEventListener('click', () => {
-                navigator.clipboard.writeText(forkUrl).then(() => {
-                    const btn = backdrop.querySelector('#fork-copy-btn');
-                    btn.textContent = 'Copied ✓';
-                    setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
-                });
-            });
-            backdrop.querySelector('#fork-close-btn').addEventListener('click', () => backdrop.remove());
-        }
 
 		// ─── POLL: add picker menu ────────────────────────────────────────────────────
         // ─── POLL: add picker menu ────────────────────────────────────────────────────
@@ -2329,6 +2435,64 @@ class SchemaOrchestrator {
 		    this.currentPath = [];
 		    this.openAddDialog(this.currentApp?.hierarchy?.[0]);
 		}
+        
+       _showFoundTenants(form, email, found) {
+           form.querySelector('#found-tenant-box')?.remove();
+           const appName = this.currentApp?.name || 'app';
+           const box = document.createElement('div');
+           box.id = 'found-tenant-box';
+           box.setAttribute('role', 'alert');
+           box.style.cssText = 'margin:0 0 14px;padding:14px;border-radius:10px;background:#edf2ff;border:1px solid #bac8ff;color:#1b2140;font-size:13.5px;line-height:1.5;';
+
+           const head = document.createElement('div');
+           head.style.cssText = 'font-weight:700;font-size:14.5px;margin-bottom:4px;';
+           head.textContent = 'We found ' + (found === 1 ? `a ${appName} workspace` : `${found} ${appName} workspaces`) + ' for ' + email;
+
+           const body = document.createElement('div');
+           body.textContent = found === 1
+               ? `We’ve sent its link to ${email} — open it from that email to get back to everything in it.`
+               : `We’ve sent their links to ${email} — open one from that email to get back to everything in it.`;
+
+           const row = document.createElement('div');
+           row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;';
+           const ok = document.createElement('button');
+           ok.type = 'button';
+           ok.textContent = 'OK, I’ll check my email';
+           ok.style.cssText = 'padding:8px 18px;border:none;border-radius:8px;background:#4c6ef5;color:#fff;font-weight:700;cursor:pointer;';
+           const anyway = document.createElement('button');
+           anyway.type = 'button';
+           anyway.textContent = 'Create another with this email';
+           anyway.style.cssText = 'padding:8px 14px;border:1px solid #bac8ff;border-radius:8px;background:#fff;color:#364fc7;font-weight:600;cursor:pointer;';
+
+           ok.onclick = () => {
+               // Same as Cancel (apps may have their own cancel behaviour hooked to it)
+               const cancel = Array.from(form.querySelectorAll('button')).find(b => b.type === 'button' && /cancel/i.test(b.textContent));
+               if (cancel) cancel.click();
+               else document.getElementById('add-modal').style.display = 'none';
+           };
+           anyway.onclick = () => {
+               box.remove();
+               form.dataset.createAnyway = '1';
+               form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
+           };
+           const other = document.createElement('button');
+           other.type = 'button';
+           other.textContent = 'Use a different email';
+           other.style.cssText = 'padding:8px 6px;border:none;background:none;color:#364fc7;font-weight:600;cursor:pointer;text-decoration:underline;';
+           other.onclick = () => {
+               box.remove();
+               const input = form.querySelector('[name="contactemail"]');
+               if (input) { input.focus(); input.select(); }   // submitting again looks the new address up
+           };
+
+           row.append(ok, anyway, other);
+           box.append(head, body, row);
+           form.insertBefore(box, form.firstChild);
+           ok.focus();
+       }
+
+
+
 		
 		showCreateTenantOption() {
 		    console.log('showCreateTenantOption called!');			
@@ -2338,9 +2502,11 @@ class SchemaOrchestrator {
 		        const appName = this.currentApp?.name || 'the app';
 				const entity = this.currentApp?.hierarchy[0] || '';
 				
-				const btnLabel = this.currentApp?.id === 'poll' 
-				    ? 'Set up my poll space' 
-				    : 'Create guest account';
+                const btnLabel = this.currentApp?.createSpaceLabel
+                    || (this.currentApp?.id === 'poll' ? 'Set up my poll space'
+                      : this.currentApp?.id === 'conf' ? 'Create my workspace'
+                      : 'Create guest account');
+
 		        
 		        container.innerHTML = `
 		            <div style="
@@ -3597,6 +3763,8 @@ class SchemaOrchestrator {
 	        }, 2000);
 	    }
 	}
+    
+    
 
 	// Get share message (customize as needed)
 	getShareMessage() {
@@ -3985,6 +4153,12 @@ class SchemaOrchestrator {
 		return null;
 	}
 
+
+   _forkAllowedFor(item) {
+       return item?.allowFork === true || item?.allowFork === 'true';
+   }
+
+
 	// Replace the setupEventListeners method in schema-orchestrator.js with this version:
 
 	// ✅ REPLACE ENTIRE METHOD (no stored reference, no entity type changes)
@@ -4014,22 +4188,24 @@ class SchemaOrchestrator {
 	        console.log(`[ShareBtn] Computed display: "${computed.display}" (should be "inline-block" or "flex")`);
 	    }
         
-        // ── Fork button ───────────────────────────────────────────
-        const forkBtn = document.getElementById('header-fork-btn');
-        if (forkBtn) {
-            const forkable = entityConfig.forkable === true;
-            let showFork = forkable;
+       // ── Fork button ───────────────────────────────────────────
+       const forkBtn = document.getElementById('header-fork-btn');
+       if (forkBtn) {
+           const forkable = entityConfig.forkable === true;
+           let showFork = forkable;
 
-            // Non-owners only see it when this instance allows copies
-            if (forkable && !this.isDataOwner()) {
-                const entity = this._getWatermarkFocusEntity();
-                showFork = entity?.allowFork === true || entity?.allowFork === 'true';
-            }
+           // Non-owners only see it when the owner allowed copies of this item
+           if (forkable && !this.isDataOwner()) {
+               const entity = this._getWatermarkFocusEntity();
+               showFork = this._forkAllowedFor(entity);
+           }
 
-            forkBtn.style.display = showFork ? 'inline-flex' : 'none';
-            if (showFork) forkBtn.removeAttribute('aria-hidden');
-            else forkBtn.setAttribute('aria-hidden', 'true');
-        }
+           forkBtn.style.display = showFork ? 'inline-flex' : 'none';
+           if (showFork) forkBtn.removeAttribute('aria-hidden');
+           else forkBtn.setAttribute('aria-hidden', 'true');
+       }
+
+
 	}
 	
 	setupEventListeners() {
@@ -6375,6 +6551,12 @@ class SchemaOrchestrator {
 		    lowerMid: effectiveInvert ? '#66bb6a' : '#ffa726',
 		    bottom:   effectiveInvert ? '#2e7d32' : '#e53935'
 		};
+        
+        // Canvas background for caption contrast checks (falls back to white if transparent/gradient)
+        const canvasBgRaw = getComputedStyle(canvas).backgroundColor;
+        const canvasColor = (!canvasBgRaw || canvasBgRaw === 'transparent' || canvasBgRaw.endsWith(', 0)'))
+            ? '#ffffff' : canvasBgRaw;
+        const captionsEnabled = this.currentApp?.entityConfigs?.[entityType]?.captionUnreadableDots !== false;
 
 		// Tier thresholds from PAGE scores (not full set)
 		// This is what makes foreground dots show contrast relative to each other
@@ -6403,7 +6585,7 @@ class SchemaOrchestrator {
 		        const dot = document.createElement('div');
 		        const pos = positions[index];
 				const totalItems = items.length;
-				const bgOpacity = 0.65 - (index / totalItems) * 0.45; // rank 31 → ~0.61, rank 250 → ~0.20
+                const bgOpacity = 0.65 - (rank / totalItems) * 0.45;
 
 		        // ── BACKGROUND ────────────────────────────────────────
 		        if (isBackground) {
@@ -6417,7 +6599,6 @@ class SchemaOrchestrator {
 		                borderRadius:    '50%',
 		                backgroundColor: '#b0b0b0',
 						opacity:         bgOpacity.toFixed(2),
-		                opacity:         '0.6',
 		                pointerEvents:   'auto',
 		                cursor:          'pointer',
 		                zIndex:          '1'
@@ -6537,8 +6718,9 @@ class SchemaOrchestrator {
 		            dot.style.backgroundSize     = 'cover';
 		            dot.style.backgroundPosition = 'center';
 		        } else {
-		            dot.style.backgroundColor = dotColor;
-		            dot.style.boxShadow       = '0 4px 6px rgba(0,0,0,0.1)';
+                    dot.style.backgroundColor = dotColor;
+                    dot.style.setProperty('--c', dotColor);   // new: lets CSS shade from the dot's color
+                    // removed: dot.style.boxShadow = '0 4px 6px rgba(0,0,0,0.1)';
 		        }
 
 		        // ── Base styles ───────────────────────────────────────
@@ -6625,37 +6807,42 @@ class SchemaOrchestrator {
 		        }
 
 		        canvas.appendChild(dot);
-				// ── External label for small poll answer dots ─────────────────────────────────
-				if (this.currentApp?.id === 'poll' && 
-				    this.currentPath.length === 2 &&
-				    entityType === 'answer' &&
-				    isForeground &&
-				    finalDotSize < pageScores.dotSizes[0]) {
-				    
-					console.log('[caption] RENDERING for:', item.name, 'pos:', pos.x, pos.y, 'dotSize:', finalDotSize);
-				    const caption = document.createElement('div');
-				    caption.style.cssText = `
-				        position: absolute;
-				        left: ${pos.x}px;
-				        top: ${pos.y + finalDotSize / 2 + 4}px;
-				        transform: translateX(-50%);
-				        font-size: 12px;
-				        color: #636e72;
-				        font-weight: 700;
-				        white-space: nowrap;
-				        pointer-events: none;
-				        z-index: 99;
-				        max-width: 80px;
-				        overflow: hidden;
-				        text-overflow: ellipsis;
-				        text-align: center;
-				    `;
-				    caption.textContent = (item.name || '').length > 10 
-				        ? (item.name || '').substring(0, 10) + '…' 
-				        : (item.name || '');
-				    canvas.appendChild(caption);
-					
-				}
+                // ── External label for poll answer dots ──────────────────────────
+                // Only when the text inside the dot would be unreadable or doesn't fit.
+                // ── Caption under dots whose inside text would be unreadable ─────
+                // Generic: any app, any entity. Opt out per entity with
+                // entityConfigs.<type>.captionUnreadableDots: false
+                if (captionsEnabled &&
+                    isForeground &&
+                    !hasImage &&
+                    !this._isDotTextLegible(dot, finalDotSize, {
+                        opacity: dotOpacity,     // target tier opacity, not the mid-animation value
+                        textColor: dotTextColor,
+                        canvasColor
+                    })) {
+                    const labelField = this.currentApp.entityConfigs[entityType]?.labelField || 'name';
+                    const fullLabel = String(item[labelField] ?? item.name ?? '');
+                    const caption = document.createElement('div');
+                    caption.className = 'dot-caption';
+                    caption.style.cssText = `
+                        position: absolute;
+                        left: ${pos.x}px;
+                        top: ${pos.y + finalDotSize / 2 + 4}px;
+                        transform: translateX(-50%);
+                        font-size: 12px;
+                        color: #636e72;
+                        font-weight: 700;
+                        white-space: nowrap;
+                        pointer-events: none;
+                        z-index: 99;
+                        max-width: 80px;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                        text-align: center;
+                    `;
+                    caption.textContent = fullLabel.length > 10 ? fullLabel.substring(0, 10) + '…' : fullLabel;
+                    canvas.appendChild(caption);
+                }
 
 		        // ── Badges (foreground only) ──────────────────────────
 		        if (isForeground) {
@@ -6719,6 +6906,38 @@ class SchemaOrchestrator {
 
 	    console.log('=== RENDER COMPLETE ===');
 	}
+    
+    // True if the dot's inside text is readable: big enough, and fading hasn't
+    // cost it most of the contrast it has at full strength.
+    _isDotTextLegible(dot, dotSize, { opacity = 1, textColor = '#ffffff', canvasColor = '#ffffff' } = {}) {
+        const MIN_FONT_PX       = 12;
+        const GOOD_CONTRAST     = 3;     // at or above this, always readable
+        const MAX_CONTRAST_LOSS = 0.35;  // fading may cost up to 35% of full-strength contrast
+
+        if (!dot.textContent.trim()) return false;
+
+        // Size: smallest rendered font among the label's parts
+        const spans = dot.querySelectorAll('.dot-label span');
+        const parts = spans.length ? [...spans] : [dot];
+        const minFont = Math.min(...parts.map(el => parseFloat(getComputedStyle(el).fontSize)));
+        if (minFont < MIN_FONT_PX) return false;
+
+        // Contrast: faded vs full-strength
+        const ctx = this._textMeasureCtx || (this._textMeasureCtx = document.createElement('canvas').getContext('2d'));
+        const rgb = c => { ctx.fillStyle = '#000'; ctx.fillStyle = c; const h = ctx.fillStyle;
+            return h.startsWith('#') ? [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))
+                                     : h.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number); };
+        const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+
+        const bg = rgb(canvasColor), text = rgb(textColor), fill = rgb(dot.style.backgroundColor || '#888');
+        const full = ratio(text, fill);
+        if (opacity >= 1) return true;                       // full strength: palette is readable by design
+        const mix = c => c.map((v, i) => opacity * v + (1 - opacity) * bg[i]);
+        const faded = ratio(mix(text), mix(fill));
+        return faded >= GOOD_CONTRAST || faded >= full * (1 - MAX_CONTRAST_LOSS);
+    }
 	
 	_promoteNearestDots(clickPos, positions, rankOf, pageSize) {
 	    let closestRank = 0;
@@ -6971,33 +7190,42 @@ class SchemaOrchestrator {
 		        }
 		    }
 
-		    // ✅ SMART SIZE SCALING
-			const realEstatePerDot = canvasArea / Math.max(1, itemCount);
-			const cellSize = Math.sqrt(realEstatePerDot);
+            // ✅ SMART SIZE SCALING
+            const realEstatePerDot = canvasArea / Math.max(1, itemCount);
+            const cellSize = Math.sqrt(realEstatePerDot);
+            const shortSide = Math.min(canvasWidth, canvasHeight);
 
-			const packingLimit = Math.sqrt(canvasArea * 0.35 / Math.max(1, itemCount)) * 2;
-			const viewportCap = Math.min(canvasWidth, canvasHeight) * 0.16;  // was 0.20
-			const maxSize = Math.min(cellSize * 0.45, packingLimit, viewportCap);  // was 0.55
-			const minTapSize = Math.min(canvasWidth, canvasHeight) * 0.08; // 8% of shorter dimension
-			const minSize = Math.max(cellSize * 0.09, minTapSize);  // replaces the fixed 14
+            const packingLimit = Math.sqrt(canvasArea * 0.35 / Math.max(1, itemCount)) * 2;
+            const viewportCap = shortSide * 0.20;                                   // was 0.16
+            const maxSize = Math.min(cellSize * 0.45, packingLimit, viewportCap);
+            const minTapSize = shortSide * 0.05;                                    // was 0.08
+            const minSize = Math.min(Math.max(cellSize * 0.09, minTapSize), maxSize * 0.95); // never above max when crowded
+            const midSize = minSize + (maxSize - minSize) * 0.5;
 
-		    const sortedScores = [...engagementScores].sort((a, b) => a - b);
-		    const len = sortedScores.length;
-			const maxScore = sortedScores[len - 1] ?? 0;
-			const topThreshold = maxScore > 0
-			    ? Math.max(maxScore * 0.9, 0.01)
-			    : Math.max(sortedScores[Math.floor(len * 0.75)] ?? 0, 0.01);
-				
-		    const bottomThreshold = sortedScores[Math.floor(len * 0.25)] ?? 0;
-		    const midThreshold = (topThreshold + bottomThreshold) / 2;
+            // ✅ RANK-BASED SIZING: dense rank → spread curve → snap to visible levels
+            // Spread: 1.4 at ≤8 dots, rising (log scale) to 4 at 30+
+            const spreadT = Math.min(1, Math.max(0,
+                (Math.log(Math.max(1, itemCount)) - Math.log(8)) / (Math.log(30) - Math.log(8))));
+            const gamma = 1.4 + 2.6 * spreadT;
+            // Levels: as many size steps as fit at least 8px apart
+            const maxLevels = Math.max(3, Math.min(10, Math.floor((maxSize - minSize) / 8) + 1));
 
-		    const dotSizes = engagementScores.map((score, i) => {
-		        if (isIncomplete[i]) return minSize + (maxSize - minSize) * 0.5;
-		        if (score >= topThreshold) return maxSize;
-		        if (score >= midThreshold) return minSize + (maxSize - minSize) * 0.5;
-		        if (score > bottomThreshold) return minSize + (maxSize - minSize) * 0.3;
-		        return minSize;
-		    });
+            const rankKey = s => Math.round(s * 1e6);   // equal scores → equal size, immune to float noise
+            const distinct = [...new Set(
+                engagementScores.filter((_, i) => !isIncomplete[i]).map(rankKey)
+            )].sort((a, b) => b - a);
+            const nd = distinct.length;
+            const levels = Math.min(nd, maxLevels);
+            const rankIndex = new Map(distinct.map((k, i) => [k, i]));
+
+            const dotSizes = engagementScores.map((score, i) => {
+                if (isIncomplete[i]) return midSize;
+                if (nd <= 1) return midSize;                          // all tied, incl. blinded polls → uniform
+                const rankNorm = 1 - rankIndex.get(rankKey(score)) / (nd - 1);
+                const spread = Math.pow(rankNorm, gamma);
+                const t = nd > levels ? Math.round(spread * (levels - 1)) / (levels - 1) : spread;
+                return minSize + (maxSize - minSize) * t;
+            });
 
 		    // ✅ TIME CONTEXT FOR OPACITY
 		    const timeContext = timestamps.length > 0
@@ -7057,12 +7285,14 @@ class SchemaOrchestrator {
 				    maxHit: Math.max(...safeHits, 0),
 				    minAge: Math.min(...agesInMs),
 				    maxAge: Math.max(...agesInMs),
-				    sizeRange: {
-				        min: minSize.toFixed(1),
-				        max: maxSize.toFixed(1),
-				        ratio: (minSize / maxSize).toFixed(2),
-				        formula: `cellSize * 0.55 / 0.12 per sqrt(canvasArea/${itemCount})`  
-				    }
+                    sizeRange: {
+                        min: minSize.toFixed(1),
+                        max: maxSize.toFixed(1),
+                        ratio: (minSize / maxSize).toFixed(2),
+                        gamma: gamma.toFixed(2),
+                        levels,
+                        formula: `rank → gamma ${gamma.toFixed(1)} → ${levels} levels, range 5%–20% of short side`
+                    }
 				}
 		    };
 		}
@@ -11994,7 +12224,14 @@ class SchemaOrchestrator {
 	        submitBtn.textContent = 'Saving...';
 
 	        try {
-	            await self.addItem(nextEntityType, form);
+                const result = await self.addItem(nextEntityType, form);
+                 if (result === 'found-existing') {
+                     submitBtn.disabled = false;
+                     submitBtn.style.opacity = '1';
+                     submitBtn.textContent = 'Add ' + entitySchema.name;
+                     return;
+                 }
+
 	            modal.style.display = 'none';
 	            submitBtn.disabled = false;
 	            submitBtn.style.opacity = '1';
@@ -13016,6 +13253,33 @@ class SchemaOrchestrator {
 
 	    // ✅ Context flags
 	    const isRootLevel = (this.currentPath.length === 0);
+        
+        // ✅ Creating a workspace with an email that already has one in this app:
+        //    the server emails its link to that inbox; we say so and stop here.
+        //    "Create a new one anyway" sets form.dataset.createAnyway and submits again.
+        if (isRootLevel && newItem.contactemail && form.dataset.createAnyway !== '1') {
+            let found = 0;
+            try {
+                const res = await fetch('/newauth/api/findtenant', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ appId: this.currentApp.id, email: newItem.contactemail })
+                });
+                if (res.ok) found = (await res.json())?.found || 0;
+            } catch (e) {
+                console.warn('[addItem] workspace look-up failed — creating as usual:', e);
+            }
+            if (found > 0) {
+                // Apps can add their own step (DotConf: put the producer's show into it)
+                if (typeof this.onExistingTenantFound === 'function') {
+                    try { await this.onExistingTenantFound(newItem.contactemail, found); } catch (_) {}
+                }
+                this._showFoundTenants(form, newItem.contactemail, found);
+                return 'found-existing';
+            }
+        }
+        delete form.dataset.createAnyway;
+
 
 	    // ✅ Create convid if needed
 	    const hasConvidField = entityConfig.fields.some(field => field.name === 'convid');
@@ -13249,29 +13513,32 @@ class SchemaOrchestrator {
                             `Adding imported ${forkedEntityLabel.toLowerCase()}${entityName ? ' - ' + entityName : ''} to your space`
                         );
 
-                        try {
-                            const forkRes = await fetch('/newauth/api/forkentity', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ appId: this.currentApp.id, sourcePath, targetTenantId: newItem.ID })
-                            }).then(r => r.json());
+                       try {
+                           const res = await fetch('/newauth/api/forkentity', {
+                               method: 'POST',
+                               headers: { 'Content-Type': 'application/json' },
+                               body: JSON.stringify({ appId: this.currentApp.id, sourcePath, targetTenantId: newItem.ID })
+                           });
+                           const forkRes = await res.json().catch(() => ({}));
 
-                            if (forkRes?.newId) {
-                                const childType = this.currentApp.hierarchy[1];
-                                this.currentPath = [
-                                    this.currentPath[0],
-                                    { id: forkRes.newId, displayID: forkRes.newDisplayId, entityType: childType }
-                                ];
+                           if (res.ok && forkRes?.newId) {
+                               const childType = this.currentApp.hierarchy[1];
+                               this.currentPath = [
+                                   this.currentPath[0],
+                                   { id: forkRes.newId, displayID: forkRes.newDisplayId, entityType: childType }
+                               ];
+                               const rawCreatorSegment = { ...this.currentPath[0] };
+                               const newUrl = this.getAppUrl([rawCreatorSegment, this.currentPath[1]]);
+                               window.location.href = newUrl;
+                               return;
+                           }
+                           this.showNotification('⚠️ ' + (forkRes?.error || 'Could not copy this.') +
+                               ' You can still create your own.', 'warning');
+                       } catch (e) {
+                           console.warn('[addItem] fork consumption failed:', e);
+                           this.showNotification('⚠️ Could not copy this. You can still create your own.', 'warning');
+                       }
 
-                                const rawCreatorSegment = { ...this.currentPath[0] };
-                                const newUrl = this.getAppUrl([rawCreatorSegment, this.currentPath[1]]);
-                                window.location.href = newUrl;
-                                return;
-                            }
-                        } catch (e) {
-                            console.warn('[addItem] fork consumption failed:', e);
-                            this.showNotification('⚠️ Could not copy this. You can still create your own.', 'warning');
-                        }
                     }
 
                     this._showAddButtonHint();
@@ -13824,36 +14091,33 @@ class SchemaOrchestrator {
 				    let needsFullRefresh = false;
 				    this._pendingRipples = this._pendingRipples || new Map();
 
-				    changes.forEach(origin => {
-				        const originParts = origin.split('/');
+                    changes.forEach(change => {
+                        const origin = change.path;
+                        const originParts = origin.split('/');
 
-				        const affectedItems = currentItems?.filter(item =>
-				            originParts.includes(item.displayID)
-				        ) || [];
+                        const affectedItems = currentItems?.filter(item =>
+                            originParts.includes(item.displayID)
+                        ) || [];
 
-				        if (affectedItems.length > 0) {
-				            affectedItems.forEach(affectedItem => {
-				                const entityType = this.currentApp.hierarchy[this.currentPath.length];
-				                const childrenField = this.currentApp.entityConfigs[entityType]?.childrenField;
-				                const children = affectedItem[childrenField] || [];
-				                const targetChildDisplayID = originParts[this.currentPath.length + 2];
-				                const targetChild = children.find(c => c.displayID === targetChildDisplayID);
-				                if (targetChild) targetChild.timestamp = Date.now();
+                        if (affectedItems.length > 0) {
+                            affectedItems.forEach(affectedItem => {
+                                if (typeof change.hit === 'number') {
+                                    affectedItem.hit = change.hit;           // ← the actual fix
+                                }
+                                this._pendingRipples.set(affectedItem.displayID, Date.now() + 10000);
+                                console.log(`[VersionPoll] → RIPPLE queued for`, affectedItem.displayID, 'hit=', change.hit);
+                            });
+                            needsRender = true;
 
-				                this._pendingRipples.set(affectedItem.displayID, Date.now() + 10000);
-				                console.log(`[VersionPoll] → RIPPLE queued for`, affectedItem.displayID);
-				            });
-				            needsRender = true;
+                        } else if (origin.startsWith(myPath)) {
+                            console.log('[VersionPoll] → PULSE', origin);
+                            this._pulseDeepActivity(origin);
 
-				        } else if (origin.startsWith(myPath)) {
-				            console.log('[VersionPoll] → PULSE', origin);
-				            this._pulseDeepActivity(origin);
-
-				        } else {
-				            console.log('[VersionPoll] → FULL REFRESH triggered by', origin);
-				            needsFullRefresh = true;
-				        }
-				    });
+                        } else {
+                            console.log('[VersionPoll] → FULL REFRESH triggered by', origin);
+                            needsFullRefresh = true;
+                        }
+                    });
 
 				    if (needsFullRefresh) {
 				        if (await this.refreshCurrentView(false)) {

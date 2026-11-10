@@ -166,6 +166,9 @@
   }
 
   function _dotconfSyncAddButton(orchestrator) {
+    _dotconfWatchForkClicks(orchestrator);
+    document.body.classList.toggle('dotconf-in-call', orchestrator._dotconfCallLive === true);
+    _dotconfConsumePendingCrew(orchestrator);
     _dotconfOwnerRegister(orchestrator);
     if (!document.getElementById('dotconf-add-btn-style')) {
       var st = document.createElement('style');
@@ -1504,6 +1507,7 @@
 
           orchestrator._dotconfCallLive = true;
           _dotconfSetJoining(orchestrator, false);
+          _dotconfMarkInCall(conf, true);            // survives a reload of this tab → "Rejoin" prompt
           _dotconfClearAllPreviews();               // you're in — real video takes over
           Object.keys(_previewSnaps).forEach(pid => _dotconfDropSnapshot(pid));
           _previewFetchedAt = {};
@@ -1585,6 +1589,7 @@
 
       orchestrator._dotconfCallLive   = false;
       _dotconfSetJoining(orchestrator, false);
+      _dotconfMarkInCall(conf, false);              // left on purpose — no rejoin prompt
       _dotconfSyncAddButton(orchestrator);
       if (typeof orchestrator.refreshContextBar === 'function') orchestrator.refreshContextBar();
       if (typeof orchestrator.render === 'function') orchestrator.render();
@@ -5418,6 +5423,337 @@
   }
 
   // The owner's list of conferences (depth 1): whose, how many, Add by link.
+  // ── "You were in this call — Rejoin" ─────────────────────────────────────
+  // Being in a call is remembered in sessionStorage (this tab only, survives a
+  // reload, gone when the tab closes). After a reload, if the call is still live,
+  // offer to jump back in. Leaving on purpose or the call ending clears it.
+  var DOTCONF_INCALL_KEY = 'dotconf_incall_';
+  var DOTCONF_REJOIN_MAX_MS = 30 * 60 * 1000;   // a reload more than 30 min later isn't "just now"
+  function _dotconfMarkInCall(conf, on) {
+    if (!conf || !conf.displayID) return;
+    try {
+      if (on) sessionStorage.setItem(DOTCONF_INCALL_KEY + conf.displayID, String(Date.now()));
+      else sessionStorage.removeItem(DOTCONF_INCALL_KEY + conf.displayID);
+    } catch (_) {}
+  }
+  function _dotconfWasInCall(conf) {
+    try {
+      var at = +sessionStorage.getItem(DOTCONF_INCALL_KEY + conf.displayID);
+      return at > 0 && Date.now() - at < DOTCONF_REJOIN_MAX_MS;
+    } catch (_) { return false; }
+  }
+  function _dotconfRejoinPrompt(orchestrator, conf, confStatus) {
+    var el = document.getElementById('dotconf-rejoin');
+    var live = confStatus === 'live' || conf.status === 'live';
+    if (!live && conf.status === 'ended') _dotconfMarkInCall(conf, false);   // nothing to rejoin
+    var want = live && !orchestrator._dotconfCallLive && !orchestrator._dotconfJoining &&
+               !document.getElementById('dotconf-preview-widget') && _dotconfWasInCall(conf);
+    if (!want) { if (el) el.remove(); return; }
+    if (el) return;
+    if (!document.getElementById('dotconf-rejoin-css')) {
+      var st = document.createElement('style');
+      st.id = 'dotconf-rejoin-css';
+      st.textContent =
+        '#dotconf-rejoin{position:fixed;left:50%;top:84px;transform:translateX(-50%);z-index:1200;display:flex;align-items:center;gap:12px;' +
+          'padding:10px 10px 10px 14px;border-radius:14px;background:#fff;color:#1b2140;box-shadow:0 10px 30px rgba(20,26,44,.18),0 0 0 1px rgba(20,26,44,.06);' +
+          'font-size:13px;max-width:calc(100vw - 32px);box-sizing:border-box;animation:dcs-rj .25s ease-out}' +
+        '@keyframes dcs-rj{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}' +
+        '#dotconf-rejoin .ic{width:32px;height:32px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;background:#ebfbee;color:#2f9e44}' +
+        '#dotconf-rejoin .tx{display:flex;flex-direction:column;gap:1px;min-width:0}' +
+        '#dotconf-rejoin .tx b{font-size:13.5px}' +
+        '#dotconf-rejoin .tx span{color:#5b6283;font-size:12px}' +
+        '#dotconf-rejoin .go{all:unset;cursor:pointer;flex:none;padding:8px 16px;border-radius:999px;background:#2f9e44;color:#fff;font-weight:700;font-size:13px}' +
+        '#dotconf-rejoin .go:hover{background:#2b8a3e}' +
+        '#dotconf-rejoin .x{all:unset;cursor:pointer;flex:none;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#868e96;font-size:18px}' +
+        '#dotconf-rejoin .x:hover{background:#f1f3f5;color:#495057}' +
+        '#dotconf-rejoin button:focus-visible{outline:2px solid #4c6ef5;outline-offset:2px}' +
+        '@media (max-width:480px){#dotconf-rejoin{top:72px;width:calc(100vw - 24px)}#dotconf-rejoin .tx span{display:none}}';
+      document.head.appendChild(st);
+    }
+    el = document.createElement('div');
+    el.id = 'dotconf-rejoin';
+    el.setAttribute('role', 'alert');
+    el.innerHTML =
+      '<div class="ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg></div>' +
+      '<div class="tx"><b>You were in this ' + (_dotconfIsShow(conf) ? 'show' : 'call') + '</b><span>The page reloaded and took you out. It’s still going.</span></div>' +
+      '<button type="button" class="go">Rejoin</button><button type="button" class="x" aria-label="Dismiss">×</button>';
+    el.querySelector('.go').onclick = () => {
+      el.remove();
+      if (typeof orchestrator.dotconfJoin === 'function') orchestrator.dotconfJoin(orchestrator);
+    };
+    el.querySelector('.x').onclick = () => { _dotconfMarkInCall(conf, false); el.remove(); };
+    document.body.appendChild(el);
+  }
+
+  // ── Copies (fork) ───────────────────────────────────────────────────────────
+  // The platform's top-bar fork button does the UI for every app (owner: copy link +
+  // Allow copies; visitor: "Make this your show"). The server's forkEntity drops
+  // participants and scrubs large items. DotConf adds two things:
+  //   • the look: a show's look is usually its host's CHANNEL kit, which isn't part of
+  //     the copy — so when someone presses "Make this your show", this browser keeps
+  //     the show's effective kit (images removed) and the new show takes it as its
+  //     episode kit the first time its new owner opens it;
+  //   • the fork button is hidden during a call.
+  var DOTCONF_FORK_KIT = 'dotconf_fork_kit';
+  var DOTCONF_KIT_SCRUB_OVER = 4096;   // chars — any longer string (an image) isn't carried over
+
+  // Images and anything else big are left behind; the new owner adds their own.
+  function _dotconfScrubKit(v) {
+    if (typeof v === 'string') return v.length > DOTCONF_KIT_SCRUB_OVER ? null : v;
+    if (Array.isArray(v)) return v.map(_dotconfScrubKit);
+    if (v && typeof v === 'object') {
+      var o = {};
+      Object.keys(v).forEach(k => { o[k] = _dotconfScrubKit(v[k]); });
+      return o;
+    }
+    return v;
+  }
+
+  // Someone presses "Make this your show" in the platform's fork card (from the
+  // top-bar fork button or a /frk_… link): keep this show's look for the copy.
+  function _dotconfWatchForkClicks(orch) {
+    if (window._dotconfForkWatch) return;
+    window._dotconfForkWatch = true;
+    var st = document.createElement('style');
+    st.textContent = 'body.dotconf-in-call #header-fork-btn{display:none!important}';
+    document.head.appendChild(st);
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest || !e.target.closest('#fork-add-btn')) return;
+      if (orch.currentApp?.id !== 'conf') return;
+      var conf = _getCurrentDotConf(orch);
+      if (!conf) return;
+      try {
+        var kit = _dotconfScrubKit(_brandEffective(conf));
+        sessionStorage.setItem(DOTCONF_FORK_KIT, JSON.stringify({ kit: kit, from: conf.displayID, at: Date.now() }));
+      } catch (ex) { console.warn('[dotconf] could not keep the look for the copy:', ex); }
+    }, true);   // capture: before the card closes itself
+  }
+
+  // The new owner opens the copy for the first time: give it the look it was made from.
+  function _dotconfApplyForkedKit(orch, conf) {
+    if (!_dotconfIsOwner(orch)) return;
+    var pend;
+    try { pend = JSON.parse(sessionStorage.getItem(DOTCONF_FORK_KIT) || 'null'); } catch (_) { pend = null; }
+    if (!pend || !pend.kit) return;
+    var fresh = Date.now() - (pend.at || 0) < 30 * 60 * 1000;
+    var isCopy = conf.displayID !== pend.from && Number(conf.timestamp || 0) >= (pend.at || 0) - 5000;
+    if (!fresh) { try { sessionStorage.removeItem(DOTCONF_FORK_KIT); } catch (_) {} return; }
+    if (!isCopy) return;
+    try { sessionStorage.removeItem(DOTCONF_FORK_KIT); } catch (_) {}
+    _cfApi('POST /' + conf.displayID + '/brandkit?tenantId=' + _getTenantId(orch), { scope: 'episode', kit: pend.kit })
+      .then(() => _dotconfLoadBrand(orch, true))
+      .catch(e => console.warn('[dotconf] applying the copied look failed:', e));
+  }
+
+  // ── Crew: "Keep all your shows in one place" ──────────────────────────────
+  // A host / producer (not the owner) on a show page, not in a call, gets a card:
+  //   • no workspace of their own on this browser → "Create my workspace": the
+  //     platform's own Add-account form (pre-filled from their participant row);
+  //     once their new list opens, THIS show is added by its crew link — whether
+  //     or not an email matched — and _dotconfOwnerRegister brings in the rest.
+  //   • they have one → "Add to my workspace" (POST /owner/link/add).
+  // Dismissed per show on this device.
+  var DOTCONF_PENDING_CREW = 'dotconf_pending_crew';
+  var _wsCheck = {};   // confDisplayID → 'pending' | { found, email }
+  function _esc(t) { return String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+  var DOTCONF_WS_OFF = 'dotconf_ws_strip_off:';
+
+  // This show is already in your workspace (or you said not now) — no card for it here.
+  function _dotconfWsDone(confDisplayID) {
+    try { if (confDisplayID) localStorage.setItem(DOTCONF_WS_OFF + confDisplayID, '1'); } catch (_) {}
+  }
+
+  // Where a host / producer's own workspace is, for this show's back arrow. Set when
+  // the show reaches their workspace (or they open it from there). Per device.
+  var DOTCONF_HOME = 'dotconf_home:';
+  function _dotconfSetCrewHome(confDisplayID, url) {
+    try { if (confDisplayID && url) localStorage.setItem(DOTCONF_HOME + confDisplayID, url); } catch (_) {}
+  }
+  function _dotconfCrewHome(confDisplayID) {
+    try { return confDisplayID ? localStorage.getItem(DOTCONF_HOME + confDisplayID) : null; } catch (_) { return null; }
+  }
+
+  function _dotconfOwnSpaceId(orch) {
+    // A saved context that starts with a raw UUID is a space you own; one that starts
+    // with a hash is a page you visited (e.g. this very show's owner).
+    try {
+      var ctxs = (typeof orch.getLastViewedContext === 'function' && orch.getLastViewedContext('conf')) || [];
+      var own = ctxs.find(c => c && Array.isArray(c.path) && c.path.length && _dotconfIsRealUuid(c.path[0]));
+      return own ? own.path[0] : null;
+    } catch (_) { return null; }
+  }
+
+  function _dotconfMyCrewLink(orch, conf) {
+    var auth = _crewAuthFor(conf && conf.displayID);
+    var ids = _dotconfPathIds(location.pathname);
+    var d = auth ? auth.lastIndexOf('.') : -1;
+    var tenant = (ids && ids.tenantId) || (orch.currentPath && orch.currentPath[0] && orch.currentPath[0].displayID);
+    if (d < 1 || !tenant) return null;
+    return { tenantId: tenant, confDisplayID: conf.displayID, participantDisplayID: auth.slice(0, d), key: auth.slice(d + 1) };
+  }
+
+  function _dotconfCrewWorkspaceStrip(orch, conf) {
+    var el = document.getElementById('dotconf-ws');
+    var off = false;
+    try { off = !!localStorage.getItem(DOTCONF_WS_OFF + conf.displayID); } catch (_) {}
+    var link = !_dotconfIsOwner(orch) && _dotconfCanRun(orch) ? _dotconfMyCrewLink(orch, conf) : null;
+    var want = !!link && !off && !orch._dotconfCallLive && !orch._dotconfJoining &&
+               !document.getElementById('dotconf-rejoin') && !document.getElementById('dotconf-preview-widget');
+    if (!want) { if (el) el.remove(); return; }
+    if (el) return;
+    var ownSpace = _dotconfOwnSpaceId(orch);
+
+    // Not on this device — ask the server whether the email the host gave them already
+    // has a workspace (checked with their crew key; it also adds this show to it).
+    // No card until we know, so it never says "you don't have one" wrongly.
+    var chk = _wsCheck[conf.displayID];
+    if (!ownSpace && !chk) {
+      _wsCheck[conf.displayID] = 'pending';
+      _cfApi('GET /' + conf.displayID + '/crew/workspace?tenantId=' + _getTenantId(orch))
+        .then(r => { _wsCheck[conf.displayID] = r || { found: 0 }; })
+        .catch(() => { _wsCheck[conf.displayID] = { found: 0 }; })
+        .then(() => _dotconfCrewWorkspaceStrip(orch, conf));
+      return;
+    }
+    if (chk === 'pending') return;
+    var known = !ownSpace && chk && chk.found > 0 ? chk : null;
+
+    if (!document.getElementById('dotconf-ws-css')) {
+      var st = document.createElement('style');
+      st.id = 'dotconf-ws-css';
+      st.textContent =
+        '#dotconf-ws{position:fixed;left:50%;top:84px;transform:translateX(-50%);z-index:1150;display:flex;align-items:center;gap:12px;' +
+          'padding:9px 9px 9px 12px;border-radius:14px;background:#fff;color:#1b2140;box-shadow:0 10px 30px rgba(20,26,44,.16),0 0 0 1px rgba(20,26,44,.06);' +
+          'font-size:13px;max-width:calc(100vw - 32px);box-sizing:border-box;animation:dcs-rj .25s ease-out}' +
+        '#dotconf-ws .ic{width:32px;height:32px;border-radius:10px;flex:none;display:flex;align-items:center;justify-content:center;background:#edf2ff;color:#4c6ef5}' +
+        '#dotconf-ws .tx{display:flex;flex-direction:column;gap:1px;min-width:0}' +
+        '#dotconf-ws .tx b{font-size:13.5px}' +
+        '#dotconf-ws .tx span{color:#5b6283;font-size:12px}' +
+        '#dotconf-ws .go{all:unset;cursor:pointer;flex:none;padding:8px 14px;border-radius:999px;background:#4c6ef5;color:#fff;font-weight:700;font-size:13px;white-space:nowrap}' +
+        '#dotconf-ws .go:hover{background:#4263eb}' +
+        '#dotconf-ws .go[disabled]{opacity:.6;cursor:default}' +
+        '#dotconf-ws .x{all:unset;cursor:pointer;flex:none;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#868e96;font-size:18px}' +
+        '#dotconf-ws .x:hover{background:#f1f3f5;color:#495057}' +
+        '#dotconf-ws button:focus-visible{outline:2px solid #4c6ef5;outline-offset:2px}' +
+        '@keyframes dcs-rj{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}' +
+        '#dotconf-ws{max-width:min(640px,calc(100vw - 32px))}' +
+        '#dotconf-ws .tx span{line-height:1.4}' +
+        // Phone: message on top (icon · text · ×), the button full width underneath
+        '@media (max-width:480px){#dotconf-ws{top:72px;width:calc(100vw - 24px);display:grid;grid-template-columns:32px 1fr 28px;align-items:start;gap:8px 10px;padding:12px}' +
+          '#dotconf-ws .tx span{font-size:12px}' +
+          '#dotconf-ws .x{grid-column:3;grid-row:1}' +
+          '#dotconf-ws .go{grid-column:1/-1;grid-row:2;text-align:center;padding:10px 14px}}';
+      document.head.appendChild(st);
+    }
+    el = document.createElement('div');
+    el.id = 'dotconf-ws';
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', 'Your workspace');
+    el.innerHTML =
+      '<div class="ic"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<rect x="3" y="4" width="18" height="5" rx="1.5"/><rect x="3" y="11" width="18" height="5" rx="1.5"/><path d="M7 20h10"/></svg></div>' +
+      '<div class="tx"><b>' + (ownSpace ? 'Add this show to your workspace'
+                             : known ? 'You already have a workspace'
+                             : 'You don’t have a workspace yet') + '</b>' +
+      '<span>' + (ownSpace ? 'Open it from your own list next time — no link needed.'
+                : known ? 'This show is now in it. Open your workspace from your email' + (known.email ? ' (' + _esc(known.email) + ')' : '') + '.'
+                : (_dotconfRoleOf(orch, link.participantDisplayID) === 'host' ? 'Hosting' : 'Producing') +
+                  ' shows regularly? Create one — all your shows and calls in one place.') + '</span></div>' +
+      '<button type="button" class="go">' + (ownSpace ? 'Add' : known ? 'Send me the link' : 'Create my workspace') + '</button>' +
+      '<button type="button" class="x" aria-label="Not now">×</button>';
+    var dismiss = () => { try { localStorage.setItem(DOTCONF_WS_OFF + conf.displayID, '1'); } catch (_) {} el.remove(); };
+    el.querySelector('.x').onclick = dismiss;
+    el.querySelector('.go').onclick = async (ev) => {
+      var btn = ev.currentTarget;
+      if (known) {
+        btn.disabled = true;
+        try {
+          await _cfApi('POST /' + conf.displayID + '/crew/workspace/send?tenantId=' + _getTenantId(orch), {});
+          btn.textContent = 'Sent ✓';
+          el.querySelector('.tx span').textContent = 'Check your email' + (known.email ? ' (' + known.email + ')' : '') + ' for your workspace link.';
+          _dotconfWsDone(conf.displayID);
+          setTimeout(() => el.remove(), 6000);
+        } catch (ex) {
+          btn.disabled = false;
+          if (typeof orch.showNotification === 'function') orch.showNotification('Could not send it — please try again.', 'warning');
+        }
+        return;
+      }
+      if (ownSpace) {
+        btn.disabled = true;
+        try {
+          await _cfApi('POST /owner/link/add?tenantId=' + ownSpace, link);
+          try { _dotconfSetCrewHome(conf.displayID, orch.getAppUrl([{ id: ownSpace }])); } catch (_) {}
+          if (typeof orch.showNotification === 'function') orch.showNotification('Added to your workspace.');
+          dismiss();
+        } catch (ex) {
+          if (/\b409\b/.test(String(ex && ex.message))) {
+            try { _dotconfSetCrewHome(conf.displayID, orch.getAppUrl([{ id: ownSpace }])); } catch (_) {}
+            if (typeof orch.showNotification === 'function') orch.showNotification('It’s already in your workspace.');
+            dismiss();
+          } else {
+            btn.disabled = false;
+            if (typeof orch.showNotification === 'function') orch.showNotification('Could not add it — please try again.', 'warning');
+          }
+        }
+        return;
+      }
+      el.remove();
+      _dotconfStartCrewWorkspace(orch, conf, link);
+    };
+    document.body.appendChild(el);
+  }
+
+  async function _dotconfStartCrewWorkspace(orch, conf, link) {
+    try { sessionStorage.setItem(DOTCONF_PENDING_CREW, JSON.stringify(Object.assign({ name: conf.name || 'Show', at: Date.now() }, link))); } catch (_) {}
+    var me = (conf.participants || []).find(p => p.displayID === link.participantDisplayID) || {};
+    // Same as the platform's own "create your space": an empty root-level Add form.
+    // (The show stays where it is if they cancel — we just reload it.)
+    orch.data = { items: [] };
+    orch.currentPath = [];
+    orch.render();
+    if (typeof orch.updateBreadcrumb === 'function') orch.updateBreadcrumb();
+    await orch.openAddDialog(orch.currentApp.hierarchy[0]);
+    var form = document.getElementById('add-form');
+    if (!form) return;
+    var fill = (name, v) => {
+      var i = form.querySelector('[name="' + name + '"]');
+      if (i && v && !i.value) { i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); }
+    };
+    fill('name', me.name);
+    fill('contactemail', me.contactemail || me.email);
+    var cancel = Array.from(form.querySelectorAll('button')).find(b => b.type === 'button' && /cancel/i.test(b.textContent));
+    if (cancel) cancel.addEventListener('click', () => {
+      try { sessionStorage.removeItem(DOTCONF_PENDING_CREW); } catch (_) {}
+      location.reload();
+    });
+  }
+
+  // Their new list opened (depth 1, a raw UUID — i.e. their own space): add the show
+  // they were on, by its crew link. Then _dotconfOwnerRegister pulls in the rest.
+  function _dotconfConsumePendingCrew(orch) {
+    if (!orch || orch.currentApp?.id !== 'conf' || orch.currentPath?.length !== 1) return;
+    var raw = _dotconfListRaw(orch);
+    if (!raw) return;
+    var pend;
+    try { pend = JSON.parse(sessionStorage.getItem(DOTCONF_PENDING_CREW) || 'null'); } catch (_) { pend = null; }
+    if (!pend) return;
+    try { sessionStorage.removeItem(DOTCONF_PENDING_CREW); } catch (_) {}
+    if (Date.now() - (pend.at || 0) > 60 * 60 * 1000) return;   // stale
+    var body = { tenantId: pend.tenantId, confDisplayID: pend.confDisplayID, participantDisplayID: pend.participantDisplayID, key: pend.key };
+    _dotconfSetCrewHome(pend.confDisplayID, location.pathname + location.search);
+    _cfApi('POST /owner/link/add?tenantId=' + raw, body).then(() => {
+      _dotconfWsDone(pend.confDisplayID);
+      if (typeof orch.showNotification === 'function') orch.showNotification('“' + pend.name + '” is in your workspace.');
+      setTimeout(() => location.reload(), 1200);
+    }).catch(e => {
+      if (/\b409\b/.test(String(e && e.message))) { _dotconfWsDone(pend.confDisplayID); return; }   // already there (e.g. matched by email)
+      console.warn('[dotconf] adding the show to the new workspace failed:', e);
+      if (typeof orch.showNotification === 'function') orch.showNotification('Your workspace is ready. Use “Add a show by link” to add “' + pend.name + '”.', 'warning');
+    });
+  }
+
   function _dotconfRenderListBar(orchestrator, bar, items) {
     if (!bar) return false;
     var list = Array.isArray(items) ? items : [];
@@ -5439,7 +5775,11 @@
     title.textContent = who || 'Your conferences';
     title.style.cssText = 'font-size:15px;font-weight:700;color:#495057;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;';
     var info = document.createElement('span');
-    info.textContent = [own + (own === 1 ? ' conference' : ' conferences'), linked ? linked + ' you’re part of' : ''].filter(Boolean).join(' · ');
+    // Never lead with a zero: "0 conferences · 1 you're part of" read as "you have none".
+    info.textContent = !own && !linked ? 'No conferences yet'
+      : !linked ? own + (own === 1 ? ' conference' : ' conferences')
+      : !own    ? linked + ' you help run'
+      :           own + ' of your own · ' + linked + ' you help run';
     info.style.cssText = 'font-size:13px;color:#5c636a;white-space:nowrap;';
     left.append(title, info);
     bar.appendChild(left);
@@ -5466,6 +5806,9 @@
     }
     var conf = _getCurrentDotConf(orchestrator);
     if (!bar || !conf) return false;
+    _dotconfRejoinPrompt(orchestrator, conf, confStatus);
+    _dotconfCrewWorkspaceStrip(orchestrator, conf);
+    _dotconfApplyForkedKit(orchestrator, conf);
     var canRun = _dotconfCanRun(orchestrator);
     var inCall = orchestrator._dotconfCallLive === true;
     var live = confStatus === 'live' || inCall;
@@ -5485,11 +5828,15 @@
     // Left
     var left = document.createElement('div');
     left.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 260px;';
-    if (_dotconfIsOwner(orchestrator) && orchestrator.currentPath && orchestrator.currentPath[0] && _dotconfHasSeenList(orchestrator)) {
+    var isOwnerHere = _dotconfIsOwner(orchestrator);
+    var backHref = isOwnerHere && orchestrator.currentPath && orchestrator.currentPath[0] && _dotconfHasSeenList(orchestrator)
+      ? orchestrator.getAppUrl(orchestrator.currentPath.slice(0, 1))
+      : (!isOwnerHere && canRun ? _dotconfCrewHome(conf.displayID) : null);   // host / producer → THEIR workspace
+    if (backHref) {
       var back = document.createElement('a');
-      back.href = orchestrator.getAppUrl(orchestrator.currentPath.slice(0, 1));
-      back.setAttribute('aria-label', 'Back to your conferences');
-      back.title = 'Back to your conferences';
+      back.href = backHref;
+      back.setAttribute('aria-label', isOwnerHere ? 'Back to your conferences' : 'Back to your workspace');
+      back.title = isOwnerHere ? 'Back to your conferences' : 'Back to your workspace';
       back.innerHTML = _dotconfSvg('back', 18);
       back.style.cssText = 'width:30px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;color:#495057;flex:none;';
       left.appendChild(back);
@@ -10136,12 +10483,32 @@
   // Ownership is decided by the URL (the real UUID in the path), so it can only
   // change when the page does. Ask the platform once per page and reuse the
   // answer — the call's timers and every bar redraw read it many times.
-  var _ownerMemo = { key: null, val: false };
+  var _ownerMemo = { key: null, val: false, at: 0 };
+
+  // The raw UUID of the workspace open at depth 1 — the server's proof of ownership.
+  // After a reload currentPath[0] carries only the hash, so look for a saved context on
+  // this device whose raw UUID hashes to it. null = this device can't prove it.
+  function _dotconfListRaw(orch) {
+    var seg = orch && orch.currentPath && orch.currentPath[0];
+    if (!seg) return null;
+    if (_dotconfIsRealUuid(seg.id)) return seg.id;
+    try {
+      var ctxs = (typeof orch.getLastViewedContext === 'function' && orch.getLastViewedContext('conf')) || [];
+      var hash = seg.displayID || seg.id;
+      var hit = ctxs.find(c => c && Array.isArray(c.path) && _dotconfIsRealUuid(c.path[0]) &&
+                               orch.db && typeof orch.db.hashUUID === 'function' && orch.db.hashUUID(c.path[0]) === hash);
+      return hit ? hit.path[0] : null;
+    } catch (_) { return null; }
+  }
   function _dotconfIsOwner(orch) {
     if (!orch || typeof orch.isDataOwner !== 'function') return false;
     var key = (orch.currentApp && orch.currentApp.id) + '|' +
               (orch.currentPath || []).map(seg => seg && (seg.id || seg.displayID)).join('/');
-    if (_ownerMemo.key !== key) _ownerMemo = { key: key, val: !!orch.isDataOwner() };
+    // "Yes" is kept for the page; "no" is asked again after a few seconds — right after
+    // an account is created the first answer can be "no" and would otherwise stick.
+    if (_ownerMemo.key !== key || (!_ownerMemo.val && Date.now() - (_ownerMemo.at || 0) > 4000)) {
+      _ownerMemo = { key: key, val: !!orch.isDataOwner(), at: Date.now() };
+    }
     return _ownerMemo.val;
   }
 
@@ -10241,11 +10608,13 @@
   // ── Lists: linked shows, registering an owner, "Add a show by link" ───────────
 
   async function _dotconfOpenLinkedShow(orch, item) {
-    var raw = orch.currentPath && orch.currentPath[0] && orch.currentPath[0].id;
-    if (!_dotconfIsRealUuid(raw)) { _showError('Open this from your own DotConf page.'); return; }
+    var raw = _dotconfListRaw(orch);
+    if (!raw) { _showError('Open this from your own DotConf page.'); return; }
     try {
       var r = await _cfApi('POST /owner/link?tenantId=' + raw, { linkDisplayID: item.displayID });
       _crewRemember(r.confDisplayID, r.participantDisplayID + '.' + r.key);
+      _dotconfWsDone(r.confDisplayID);   // came from your own list — it's already there
+      _dotconfSetCrewHome(r.confDisplayID, location.pathname + location.search);
       var url = orch.getAppUrl([
         { id: r.tenantId, displayID: r.tenantId, asuuid: false },
         { id: r.confDisplayID, displayID: r.confDisplayID, asuuid: false }
@@ -10260,9 +10629,9 @@
   }
 
   function _dotconfOwnerRegister(orch) {
-    if (!orch || orch.currentApp?.id !== 'conf' || orch.currentPath?.length !== 1 || !_dotconfIsOwner(orch)) return;
-    var raw = orch.currentPath[0].id;
-    if (!_dotconfIsRealUuid(raw)) return;
+    if (!orch || orch.currentApp?.id !== 'conf' || orch.currentPath?.length !== 1) return;
+    var raw = _dotconfListRaw(orch);   // the proof the server checks — isDataOwner() isn't needed
+    if (!raw) return;
     var k = 'dotconf-registered:' + orch.currentPath[0].displayID;
     try { if (sessionStorage.getItem(k)) return; sessionStorage.setItem(k, '1'); } catch (_) {}
     _cfApi('POST /owner/register?tenantId=' + raw, {}).then(r => {
@@ -10288,7 +10657,8 @@
 
   /** Owner's list page: a button that adds a show from a host / producer link. */
   function _dotconfBuildAddShowByLinkButton(orch) {
-    if (!orch || orch.currentApp?.id !== 'conf' || orch.currentPath?.length !== 1 || !_dotconfIsOwner(orch)) return null;
+    if (!orch || orch.currentApp?.id !== 'conf' || orch.currentPath?.length !== 1) return null;
+    if (!_dotconfIsOwner(orch) && !_dotconfListRaw(orch)) return null;
     var b = document.createElement('button');
     b.type = 'button';
     b.textContent = '🔗 Add a show by link';
@@ -10326,7 +10696,7 @@
       if (!link) { err.textContent = 'That isn’t a host or producer link — it should end with #crew=…'; return; }
       err.textContent = '';
       try {
-        await _cfApi('POST /owner/link/add?tenantId=' + orch.currentPath[0].id, link);
+        await _cfApi('POST /owner/link/add?tenantId=' + _dotconfListRaw(orch), link);
         close();
         if (typeof orch.showNotification === 'function') orch.showNotification('Show added to your list.');
         setTimeout(() => location.reload(), 800);
@@ -11555,6 +11925,35 @@
   // ─────────────────────────────────────────────────────────────────────────────
 
   function install(orchestrator) {
+
+    // The platform found an existing workspace for the email being used to create one.
+    // A host / producer who arrived with a crew link: put that show into it, so it's
+    // there when they open the emailed link.
+    orchestrator.onExistingTenantFound = async function(email) {
+      if (orchestrator.currentApp?.id !== 'conf') return;
+      var pend = null;
+      try { pend = JSON.parse(sessionStorage.getItem(DOTCONF_PENDING_CREW) || 'null'); } catch (_) {}
+      if (!pend) return;
+      await _cfApi('POST /owner/linkbyemail', { email: email, link: {
+        tenantId: pend.tenantId, confDisplayID: pend.confDisplayID,
+        participantDisplayID: pend.participantDisplayID, key: pend.key } });
+    };
+
+    // Fork wording: a conference is a "show" or a "call", not a "conference"
+    orchestrator.forkNounFor = function(item) {
+      if (orchestrator.currentApp?.id !== 'conf' || !item) return null;
+      return item.mode === 'show' ? 'show' : 'call';
+    };
+
+    // ── Reload / close while in a call: ask first ────────────────────────────
+    // A reload drops you out of the call (and, for a host, stops a recording).
+    // Browsers show their own generic "Leave site?" dialog; the text can't be set.
+    window.addEventListener('beforeunload', function(e) {
+      if (!orchestrator._dotconfCallLive) return;
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
+    });
 
     // ── Breadcrumb: hidden on a show / call page ─────────────────────────────
     // The DotConf context bar names the show and has the back link, and the
