@@ -2732,7 +2732,6 @@ class SchemaOrchestrator {
 		    return true;
 		}
 	
-		// ✅ ADD THESE METHODS TO YOUR CLASS (NO MIGRATION LOGIC)
 
 		// Get ALL contexts for an app (array of context objects)
 		getLastViewedContext(appId) {
@@ -2743,6 +2742,193 @@ class SchemaOrchestrator {
 		        return [];
 		    }
 		}
+        
+           // Normalised key for a saved path: raw UUID root → hash, so raw and
+           // hashed copies of the same space compare equal.
+           _ctxKey(ids) {
+               return (ids || [])
+                   .map(id => (this.isRealUuid(id) ? this.db.hashUUID(id) : id))
+                   .join('/');
+           }
+
+           // Same key shape for where the user is right now.
+           _currentPathKeys() {
+               return this.currentPath.map(seg => seg.displayID || this.db.hashUUID(seg.id));
+           }
+
+           // Short ID shown when a saved space has no name yet.
+           _shortId(id) {
+               const shown = this.isRealUuid(id) ? this.db.hashUUID(id) : String(id || '');
+               return shown.substring(0, 8);
+           }
+
+           _timeAgo(ts) {
+               if (!ts) return '';
+               const s = Math.max(0, (Date.now() - ts) / 1000);
+               if (s < 60)     return 'now';
+               if (s < 3600)   return Math.floor(s / 60) + 'm ago';
+               if (s < 86400)  return Math.floor(s / 3600) + 'h ago';
+               if (s < 604800) return Math.floor(s / 86400) + 'd ago';
+               return Math.floor(s / 604800) + 'w ago';
+           }
+
+           // Called from updateBreadcrumb(): writes names (labels) and a fresh
+           // lastVisited time onto every saved context that is the current space
+           // or contains it (e.g. an owner's root space while viewing one of its polls).
+           _rememberCurrentSpace(appId) {
+               if (!this.currentPath.length) return;
+               const contexts = this.getLastViewedContext(appId);
+               if (!contexts.length) return;
+
+               const curKey = this._currentPathKeys().join('/');
+               let changed = false;
+
+               contexts.forEach(ctx => {
+                   if (!ctx?.path?.length) return;
+                   const key = this._ctxKey(ctx.path);
+                   if (!(curKey === key || curKey.startsWith(key + '/'))) return;
+
+                   ctx.labels = ctx.path.map((_, i) => {
+                       const seg = this.currentPath[i];
+                       return (seg && (seg.shortName || seg.name)) || (ctx.labels && ctx.labels[i]) || null;
+                   });
+                   ctx.lastVisited = Date.now();
+                   changed = true;
+               });
+
+               if (changed) {
+                   try {
+                       localStorage.setItem(`savedContexts_${appId}`, JSON.stringify(contexts));
+                   } catch (e) {
+                       console.warn('[Spaces] could not save labels:', e);
+                   }
+               }
+           }
+
+           // One entry per distinct space, newest first, duplicates merged.
+           _savedSpaces(appId) {
+               const curKey = this._currentPathKeys().join('/');
+               const byKey = new Map();
+
+               this.getLastViewedContext(appId).forEach(ctx => {
+                   if (!ctx?.path?.length) return;
+                   const key = this._ctxKey(ctx.path);
+                   const when = ctx.lastVisited || ctx.timestamp || 0;
+                   const prev = byKey.get(key);
+
+                   if (!prev) {
+                       byKey.set(key, { key, ctx, labels: ctx.labels || null, when, owner: !!ctx.isOwnerAccess });
+                       return;
+                   }
+                   prev.owner = prev.owner || !!ctx.isOwnerAccess;
+                   prev.when = Math.max(prev.when, when);
+                   if (!prev.labels && ctx.labels) prev.labels = ctx.labels;
+                   // Prefer the copy holding the raw UUID — owner access depends on it.
+                   if (this.isRealUuid(ctx.path[0]) && !this.isRealUuid(prev.ctx.path[0])) prev.ctx = ctx;
+               });
+
+               const spaces = [...byKey.values()].sort((a, b) => b.when - a.when);
+
+               // Mark where the user is: exact match, else the closest containing space.
+               const exact = spaces.find(s => s.key === curKey);
+               if (exact) {
+                   exact.current = true;
+               } else if (curKey) {
+                   const container = spaces
+                       .filter(s => curKey.startsWith(s.key + '/'))
+                       .sort((a, b) => b.key.length - a.key.length)[0];
+                   if (container) container.current = true;
+               }
+               return spaces;
+           }
+
+           // URL for a saved space. Raw UUIDs are passed as `id` only, so getAppUrl()
+           // hashes them — a raw UUID never reaches the address bar (§4 rule 2).
+           // Owner access is then resolved from the saved context, as today.
+           _urlForContext(ctx) {
+               const hierarchy = this.currentApp?.hierarchy || [];
+               const segs = ctx.path.map((id, i) => (
+                   this.isRealUuid(id)
+                       ? { id, entityType: hierarchy[i] }
+                       : { id, displayID: id, entityType: hierarchy[i] }
+               ));
+               return this.getAppUrl(segs);
+           }
+
+           _openSpacesMenu(anchor, appId) {
+               document.getElementById('spaces-menu')?.remove();
+
+               const spaces = this._savedSpaces(appId);
+               const menu = document.createElement('div');
+               menu.id = 'spaces-menu';
+               menu.className = 'spaces-menu';
+               menu.setAttribute('role', 'menu');
+
+               const groups = [
+                   ['Your spaces', spaces.filter(s => s.owner)],
+                   ['Visited',     spaces.filter(s => !s.owner)]
+               ];
+
+               groups.forEach(([title, list]) => {
+                   if (!list.length) return;
+
+                   const heading = document.createElement('div');
+                   heading.className = 'spaces-menu-title';
+                   heading.textContent = title;
+                   menu.appendChild(heading);
+
+                   list.forEach(s => {
+                       const ids = s.ctx.path;
+                       const labels = s.labels || [];
+                       const last = ids.length - 1;
+                       const name = labels[last] || this._shortId(ids[last]);
+                       const parent = last > 0 ? (labels[last - 1] || this._shortId(ids[last - 1])) : null;
+
+                       const item = document.createElement('button');
+                       item.type = 'button';
+                       item.className = 'spaces-menu-item' + (s.current ? ' is-current' : '');
+                       item.setAttribute('role', 'menuitem');
+                       item.innerHTML =
+                           '<span class="sm-check"></span>' +
+                           '<span class="sm-text"><span class="sm-name"></span><span class="sm-parent"></span></span>' +
+                           '<span class="sm-when"></span>';
+
+                       // textContent, not innerHTML: names are user-written
+                       item.querySelector('.sm-check').textContent = s.current ? '✓' : '';
+                       item.querySelector('.sm-name').textContent = name;
+                       const parentEl = item.querySelector('.sm-parent');
+                       if (parent) parentEl.textContent = 'in ' + parent; else parentEl.remove();
+                       item.querySelector('.sm-when').textContent = s.current ? '' : this._timeAgo(s.when);
+
+                       item.addEventListener('click', () => {
+                           menu.remove();
+                           if (!s.current) window.location.href = this._urlForContext(s.ctx);
+                       });
+                       menu.appendChild(item);
+                   });
+               });
+
+               // Fixed + on <body>: the mobile breadcrumb scrolls sideways and would clip it.
+               document.body.appendChild(menu);
+               const r = anchor.getBoundingClientRect();
+               menu.style.top = (r.bottom + 6) + 'px';
+               menu.style.left = Math.max(8, Math.min(r.left - 8, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+
+               const close = (e) => {
+                   if (e.type === 'keydown' && e.key !== 'Escape') return;
+                   if (e.type === 'click' && (menu.contains(e.target) || anchor.contains(e.target))) return;
+                   menu.remove();
+                   document.removeEventListener('click', close, true);
+                   document.removeEventListener('keydown', close);
+               };
+               setTimeout(() => {
+                   document.addEventListener('click', close, true);
+                   document.addEventListener('keydown', close);
+               }, 0);
+
+               menu.querySelector('.spaces-menu-item')?.focus();
+           }
+
 
 		
 		isDataOwner() {
@@ -2842,20 +3028,34 @@ class SchemaOrchestrator {
             }
         }
 
-		if (shouldSave || isPollOwnerMatch || isDotConfOwnerMatch) {
-		    const newContext = {
-		        path: pathIds,
-		        timestamp: Date.now(),
-		        isOwnerAccess: hasRealUuidInUrl || isPollOwnerMatch || isDotConfOwnerMatch // ← key change
-		    };
+        if (shouldSave || isPollOwnerMatch || isDotConfOwnerMatch) {
+            const newKey = this._ctxKey(pathIds);
 
-		    const updated = [newContext, ...existingContexts.slice(0, 9)];
-		    localStorage.setItem(`savedContexts_${appId}`, JSON.stringify(updated));
+            // Same space saved before? Merge into one entry instead of adding a copy.
+            const sameSpace = existingContexts.filter(ctx => ctx?.path && this._ctxKey(ctx.path) === newKey);
+            const others    = existingContexts.filter(ctx => !(ctx?.path && this._ctxKey(ctx.path) === newKey));
 
-		    console.log('[Context] ✅ SAVED:', {appId, path: pathIds, isOwnerAccess: newContext.isOwnerAccess, total: updated.length });
-		} else if (existingOwnerContext) {
-		    console.log('[Context] ℹ️ SKIPPED - owner context exists');
-		}
+            // Keep a raw-UUID path if any copy had one — owner access needs it.
+            const rawCopy = sameSpace.find(ctx => this.isRealUuid(ctx.path[0]));
+            const path = (!this.isRealUuid(pathIds[0]) && rawCopy) ? rawCopy.path : pathIds;
+
+            const newContext = {
+                path,
+                timestamp: Date.now(),
+                isOwnerAccess: hasRealUuidInUrl || isPollOwnerMatch || isDotConfOwnerMatch
+                               || sameSpace.some(ctx => ctx.isOwnerAccess)   // never downgrade an owner space
+            };
+            const knownLabels = sameSpace.find(ctx => ctx.labels)?.labels;
+            if (knownLabels) newContext.labels = knownLabels;                // keep names already learned
+
+            const updated = [newContext, ...others.slice(0, 9)];
+            localStorage.setItem(`savedContexts_${appId}`, JSON.stringify(updated));
+
+            console.log('[Context] ✅ SAVED:', { appId, path, isOwnerAccess: newContext.isOwnerAccess,
+                                                merged: sameSpace.length, total: updated.length });
+        } else if (existingOwnerContext) {
+            console.log('[Context] ℹ️ SKIPPED - owner context exists');
+        }
 		
 	}
 	
@@ -4395,7 +4595,7 @@ class SchemaOrchestrator {
                 forkBtn.title = 'Fork';
                 forkBtn.style.display = 'inline-flex';
                 forkBtn.innerHTML = `
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:#fff; display:block;">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"">
                         <path d="M6 3v12"/>
                         <circle cx="6" cy="18" r="3"/>
                         <circle cx="18" cy="6" r="3"/>
@@ -4416,7 +4616,9 @@ class SchemaOrchestrator {
 		        const appBtn = document.createElement('button');
 		        appBtn.className = 'header-btn';
 		        appBtn.id = 'app-selector-btn';
-		        appBtn.textContent = 'Switch App';
+                appBtn.title = 'Switch app';
+                appBtn.setAttribute('aria-label', 'Switch app');
+                appBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>`;
 				appBtn.style.display =  'inline-flex';
 		        appBtn.addEventListener('click', () => {
 		            if (window.app?.openAppSelector) {
@@ -4430,7 +4632,9 @@ class SchemaOrchestrator {
 		            schemaBtn = document.createElement('button');
 		            schemaBtn.className = 'header-btn';
 		            schemaBtn.id = 'schema-btn';
-		            schemaBtn.textContent = 'Settings';
+                    schemaBtn.title = 'Settings';
+                    schemaBtn.setAttribute('aria-label', 'Settings');
+                    schemaBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`;
 					schemaBtn.style.display =  'inline-flex';
 		            schemaBtn.addEventListener('click', () => {
 		                if (window.app?.openSchemaManager) {
@@ -7405,6 +7609,28 @@ class SchemaOrchestrator {
         refreshContextBar() {
             if (this._lastContextBarArgs) this.renderContextBar(...this._lastContextBarArgs);
         }
+        
+        _setCtxLabel(btn, label) {
+            const m = String(label).match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.+)$/u);
+            const icon = m ? m[1] : '';
+            const text = m ? m[2] : String(label);
+
+            btn.textContent = '';
+            if (icon) {
+                const i = document.createElement('span');
+                i.className = 'ctx-ico';
+                i.setAttribute('aria-hidden', 'true');
+                i.textContent = icon;
+                btn.appendChild(i);
+                btn.classList.add('has-ico');
+            }
+            const t = document.createElement('span');
+            t.className = 'ctx-label';
+            t.textContent = text;
+            btn.appendChild(t);
+            btn.title = text;
+            btn.setAttribute('aria-label', text);
+        }
 		
 		renderContextBar(items, entityType, visualScores) {
             this._lastContextBarArgs = [items, entityType, visualScores];
@@ -7423,15 +7649,15 @@ class SchemaOrchestrator {
 
 		    const bar = document.createElement('div');
 		    bar.id = 'context-bar';
-			bar.style.cssText = `
-			    display: flex; align-items: center; justify-content: space-between;
-			    padding: 0 16px; height: 32px; background: rgba(248,248,248,0.95);
-			    border-bottom: 1px solid #eee; font-size: 13px; color: #636e72;
-			    box-sizing: border-box;
-			    position: absolute;
-			    top: 0; left: 0; right: 0;
-			    z-index: 50;
-			`;
+            bar.style.cssText = `
+                display: flex; align-items: center; justify-content: space-between;
+                padding: 0 24px; height: 32px; background: transparent;
+                font-size: 13px; color: #6b6680;
+                box-sizing: border-box;
+                position: absolute;
+                top: 0; left: 0; right: 0;
+                z-index: 50;
+            `;
 			
 			// ✅ ALWAYS build countEl with datamap hover
 			var countEl = document.createElement('span');
@@ -7449,6 +7675,7 @@ class SchemaOrchestrator {
 			});
 
 			var msgEl = document.createElement('span');
+            msgEl.className = 'ctx-msg';
 			msgEl.appendChild(countEl);
 
 			if (canFlip) {
@@ -7627,7 +7854,8 @@ class SchemaOrchestrator {
 			
 			if (typeof this.openReconcileModal === 'function' && this.currentPath.length === 1) {
 			    const reconcileBtn = document.createElement('button');
-			    reconcileBtn.textContent = '📦 Reconcile';
+			    this._setCtxLabel(reconcileBtn, '📦 Reconcile');
+                reconcileBtn.classList.add('ctx-btn');
 			    reconcileBtn.style.cssText = `
 			        background: none; border: 1px solid #b2bec3; border-radius: 12px;
 			        padding: 3px 10px; font-size: 12px; color: #636e72;
@@ -7657,25 +7885,11 @@ class SchemaOrchestrator {
 			        (pollItem?.closeMode === 'vote_limit' && pollItem?.voteLimit &&
 			            (pollItem?.voteCount || 0) >= parseInt(pollItem.voteLimit));
 
-			    const pollCtrlBtn = document.createElement('button');
-			    pollCtrlBtn.textContent = isPollClosed ? '🔓 Reopen Poll' : '🔒 Close Poll';
-			    pollCtrlBtn.style.cssText = `
-			        background: none; border: 1px solid #b2bec3; border-radius: 12px;
-			        padding: 3px 10px; font-size: 12px; color: #636e72;
-			        cursor: pointer; font-weight: 600; margin-left: 8px;
-			    `;
-			    const hoverColor = isPollClosed ? '#00b894' : '#e17055';
-			    const hoverBg    = isPollClosed ? '#f0fff4' : '#fff0f0';
-			    pollCtrlBtn.onmouseenter = () => {
-			        pollCtrlBtn.style.background = hoverBg;
-			        pollCtrlBtn.style.borderColor = hoverColor;
-			        pollCtrlBtn.style.color = hoverColor;
-			    };
-			    pollCtrlBtn.onmouseleave = () => {
-			        pollCtrlBtn.style.background = 'none';
-			        pollCtrlBtn.style.borderColor = '#b2bec3';
-			        pollCtrlBtn.style.color = '#636e72';
-			    };
+                    const pollCtrlBtn = document.createElement('button');
+                    this._setCtxLabel(pollCtrlBtn, isPollClosed ? '▶️ Reopen Poll' : '⏹️ Close Poll');
+                    pollCtrlBtn.classList.add('ctx-btn');
+                    pollCtrlBtn.dataset.tone = isPollClosed ? 'ok' : 'danger';
+
 			    pollCtrlBtn.onclick = async () => {
 			        const action = isPollClosed ? 'reopen' : 'close';
 			        if (!confirm(`${action === 'close' ? 'Close' : 'Reopen'} this poll?`)) return;
@@ -7711,22 +7925,9 @@ class SchemaOrchestrator {
 				
 				// ── Reset poll button ─────────────────────────────────────────────────────────
 				const resetBtn = document.createElement('button');
-				resetBtn.textContent = '🔄 Reset Votes';
-				resetBtn.style.cssText = `
-				    background: none; border: 1px solid #b2bec3; border-radius: 12px;
-				    padding: 3px 10px; font-size: 12px; color: #636e72;
-				    cursor: pointer; font-weight: 600; margin-left: 8px;
-				`;
-				resetBtn.onmouseenter = () => {
-				    resetBtn.style.background = '#fff8f0';
-				    resetBtn.style.borderColor = '#e17055';
-				    resetBtn.style.color = '#e17055';
-				};
-				resetBtn.onmouseleave = () => {
-				    resetBtn.style.background = 'none';
-				    resetBtn.style.borderColor = '#b2bec3';
-				    resetBtn.style.color = '#636e72';
-				};
+				this._setCtxLabel(resetBtn, '🧹 Reset Votes');
+                resetBtn.classList.add('ctx-btn');
+                resetBtn.dataset.tone = 'danger';
 				resetBtn.onclick = async () => {
 				    const totalVotes = (pollItem?.answers || [])
 				        .reduce((sum, a) => sum + (a.hit || 0), 0);
@@ -7789,20 +7990,8 @@ class SchemaOrchestrator {
 			if (this.currentApp?.id === 'poll' && this.currentPath.length === 2 && !this.isDataOwner()) {
                 
 			    const createBtn = document.createElement('button');
-			    createBtn.textContent = '✨ Create poll';
-			    createBtn.style.cssText = `
-			        background: none; border: 1px solid #b2bec3; border-radius: 12px;
-			        padding: 3px 10px; font-size: 12px; color: #6c5ce7;
-			        cursor: pointer; font-weight: 600; margin-left: 8px;
-			    `;
-			    createBtn.onmouseenter = () => {
-			        createBtn.style.background = '#f0f0ff';
-			        createBtn.style.borderColor = '#6c5ce7';
-			    };
-			    createBtn.onmouseleave = () => {
-			        createBtn.style.background = 'none';
-			        createBtn.style.borderColor = '#b2bec3';
-			    };
+                createBtn.className = 'ctx-btn';
+                this._setCtxLabel(createBtn, '+ Create poll'); 
 				
                 createBtn.onclick = () => {
                     const userId = this._getPollUserId();
@@ -7868,30 +8057,28 @@ class SchemaOrchestrator {
                    // The owner, or a host / producer who joined with their own link (phase E).
                    var canRunShow = this.isDataOwner() ||
                        (typeof window.app.dotconfCanRun === 'function' && window.app.dotconfCanRun(this));
+
+                   // Shared button builder — styling and hover come from .ctx-btn in header.css
+                   var mkBtn = function(label, tone, onClick) {
+                       var b = document.createElement('button');
+                       b.className = 'ctx-btn';
+                       if (tone) b.dataset.tone = tone;
+                       b.textContent = label;
+                       b.onclick = onClick;
+                       return b;
+                   };
+
                    if (canRunShow) {
                        var inCall   = window.app._dotconfCallLive === true;
                        var confLive = confStatus === 'live' || inCall;
-                       var mkBtn = function(label, hoverColor, hoverBg, onClick) {
-                           var b = document.createElement('button');
-                           b.textContent = label;
-                           b.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
-                           b.onmouseenter = function() { if (b.disabled) return; b.style.background = hoverBg; b.style.borderColor = hoverColor; b.style.color = hoverColor; };
-                           b.onmouseleave = function() { b.style.background = 'none'; b.style.borderColor = '#b2bec3'; b.style.color = '#636e72'; };
-                           b.onclick = onClick;
-                           return b;
-                       };
-                
+
                        // Not in the call: Start it, or rejoin one that's still running.
                        if (!inCall) {
-                           var startBtn = mkBtn(confLive ? '📞 Join Call' : '📞 Start Call', '#00b894', '#f0fff4', function() {
+                           var startBtn = mkBtn(confLive ? '📞 Join Call' : '📞 Start Call', 'ok', function() {
                                if (typeof window.app.dotconfJoin === 'function') window.app.dotconfJoin(window.app);
                            });
                            startBtn.setAttribute('data-dotconf-join', '');
-                           if (window.app._dotconfJoining) {
-                               startBtn.disabled = true;
-                               startBtn.style.opacity = '0.5';
-                               startBtn.style.cursor = 'default';
-                           }
+                           if (window.app._dotconfJoining) startBtn.disabled = true;
                            bar.appendChild(startBtn);
                        }
                        // In the call: the host sets the layout for everyone.
@@ -7904,11 +8091,11 @@ class SchemaOrchestrator {
                        }
                        // Call running (whether or not the host is in it): End for everyone.
                        if (confLive) {
-                           bar.appendChild(mkBtn('📵 End call', '#e17055', '#fff0f0', function() {
+                           bar.appendChild(mkBtn('📵 End call', 'danger', function() {
                                if (typeof window.app.dotconfEndCall === 'function') window.app.dotconfEndCall(window.app);
                            }));
                        }
-                
+
                        // Show conferences: the channel's brand kit (header, footer, logo, background…).
                        if (typeof window.app.dotconfBuildBrandKitButton === 'function') {
                            var brandBtn = window.app.dotconfBuildBrandKitButton();
@@ -7917,75 +8104,29 @@ class SchemaOrchestrator {
                                bar.appendChild(brandBtn);
                            }
                        }
-                
+
                        if (window.app.dotconfShouldShowInviteButton(this)) {
-                           var inviteBtn = document.createElement('button');
-                           inviteBtn.textContent = '✉️ Invite';
-                           inviteBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
-                           inviteBtn.onmouseenter = function() {
-                               inviteBtn.style.background  = '#eef6ff';
-                               inviteBtn.style.borderColor = '#0984e3';
-                               inviteBtn.style.color       = '#0984e3';
-                           };
-                           inviteBtn.onclick = function() {
+                           bar.appendChild(mkBtn('✉️ Invite', 'info', function() {
                                if (typeof window.app.dotconfHandleInviteClick === 'function') {
                                    window.app.dotconfHandleInviteClick(window.app);
                                }
-                           };
-                
-                           bar.appendChild(inviteBtn);
+                           }));
                        }
-                
+
                    } else {
                        if (!window.app._dotconfCallLive) {
-                           var joinBtn = document.createElement('button');
-                           joinBtn.textContent = '📞 Join Call';
-                           joinBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
-                           joinBtn.onmouseenter = function() {
-                               if (joinBtn.disabled) return;
-                               joinBtn.style.background  = '#f0fff4';
-                               joinBtn.style.borderColor = '#00b894';
-                               joinBtn.style.color       = '#00b894';
-                           };
-                           joinBtn.onmouseleave = function() {
-                               joinBtn.style.background  = 'none';
-                               joinBtn.style.borderColor = '#b2bec3';
-                               joinBtn.style.color       = '#636e72';
-                           };
-                           joinBtn.onclick = function() {
-                               if (typeof window.app.dotconfJoin === 'function') {
-                                   window.app.dotconfJoin(window.app);
-                               }
-                           };
+                           var joinBtn = mkBtn('📞 Join Call', 'ok', function() {
+                               if (typeof window.app.dotconfJoin === 'function') window.app.dotconfJoin(window.app);
+                           });
                            joinBtn.setAttribute('data-dotconf-join', '');
-                           if (window.app._dotconfJoining) {
-                               joinBtn.disabled = true;
-                               joinBtn.style.opacity = '0.5';
-                               joinBtn.style.cursor = 'default';
-                           }
+                           if (window.app._dotconfJoining) joinBtn.disabled = true;
                            bar.appendChild(joinBtn);
                        }
-                
+
                        if (window.app._dotconfCallLive) {
-                           var leaveBtn = document.createElement('button');
-                           leaveBtn.textContent = '📵 Leave Call';
-                           leaveBtn.style.cssText = 'background:none;border:1px solid #b2bec3;border-radius:12px;padding:3px 10px;font-size:12px;color:#636e72;cursor:pointer;font-weight:600;margin-left:8px;';
-                           leaveBtn.onmouseenter = function() {
-                               leaveBtn.style.background  = '#fff0f0';
-                               leaveBtn.style.borderColor = '#e17055';
-                               leaveBtn.style.color       = '#e17055';
-                           };
-                           leaveBtn.onmouseleave = function() {
-                               leaveBtn.style.background  = 'none';
-                               leaveBtn.style.borderColor = '#b2bec3';
-                               leaveBtn.style.color       = '#636e72';
-                           };
-                           leaveBtn.onclick = function() {
-                               if (typeof window.app.dotconfLeave === 'function') {
-                                   window.app.dotconfLeave(window.app);
-                               }
-                           };
-                           bar.appendChild(leaveBtn);
+                           bar.appendChild(mkBtn('📵 Leave Call', 'danger', function() {
+                               if (typeof window.app.dotconfLeave === 'function') window.app.dotconfLeave(window.app);
+                           }));
                        }
                    }
                 
@@ -8442,22 +8583,20 @@ class SchemaOrchestrator {
 
 	    if (!searchInput) return;
 
-	    // Handle search input changes
-	    searchInput.addEventListener('input', (e) => {
-	        const term = e.target.value.trim();
-	        
-	        // Show/hide clear button
-	        if (searchClear) {
-	            searchClear.style.display = term.length > 0 ? 'block' : 'none';
-	        }
-	        
-	        // Trigger search if term is long enough
-	        if (term.length >= 3) {
-	            this.handleSearch(term);
-	        } else if (term.length === 0) {
-	            this.handleSearch(''); // Clear search when empty
-	        }
-	    });
+        // Handle search input changes
+        let searchTimer;
+        searchInput.addEventListener('input', (e) => {
+            const term = e.target.value.trim();
+
+            // Show/hide clear button
+            if (searchClear) {
+                searchClear.style.display = term.length > 0 ? 'block' : 'none';
+            }
+
+            // Search on every keystroke (1+ characters), after a short pause
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => this.handleSearch(term), term ? 150 : 0);
+        });
 
 	    // Handle Enter key
 	    searchInput.addEventListener('keypress', (e) => {
@@ -8493,28 +8632,27 @@ class SchemaOrchestrator {
 	}
 
 	// ✅ NEW METHOD: Main search handler
-	handleSearch(term) {
-	    const searchInput = document.getElementById('entity-search');
-	    const clearBtn = document.getElementById('search-clear');
-	    
-	    if (clearBtn) {
-	        clearBtn.style.display = term ? 'block' : 'none';
-	    }
-	    
-	    // Update search term
-	    this.searchTerm = term;
-	    
-	    if (term.length < 3) {
-	        // Clear search results
-	        this.searchResults = null;
-	        this.render();
-	        return;
-	    }
-	    
-	    // Perform search
-	    this.searchResults = this.performSearch(term.toLowerCase());
-	    this.render();
-	}
+    handleSearch(term) {
+        const clearBtn = document.getElementById('search-clear');
+
+        if (clearBtn) {
+            clearBtn.style.display = term ? 'block' : 'none';
+        }
+
+        // Update search term
+        this.searchTerm = term;
+
+        if (!term) {
+            // Empty box: clear search results
+            this.searchResults = null;
+            this.render();
+            return;
+        }
+
+        // Perform search (any length)
+        this.searchResults = this.performSearch(term.toLowerCase());
+        this.render();
+    }
 
 	// ✅ NEW METHOD: Perform recursive search through all entities
 	performSearch(searchTerm) {
@@ -8537,7 +8675,9 @@ class SchemaOrchestrator {
 	    items.forEach(item => {
 	        const currentPathWithItem = [...currentPath, item];
 	        const currentDepth = currentPathWithItem.length - 1;
-	        const entityType = this.currentApp.hierarchy[currentDepth] || `level_${currentDepth}`;
+            const entityType = item.entityType
+                || this.currentApp.hierarchy[currentDepth]
+                || `level_${currentDepth}`;
 	        
 	        // Check if this item matches the search term
 	        const isMatch = this.itemMatchesSearch(item, searchTerm, entityType);
@@ -11470,20 +11610,20 @@ class SchemaOrchestrator {
 	        const truncatedID = truncateText(displayID, idLen);
 	        
 	        if (isMobile) {
-	            const clickableStyle = isClickable 
-	                ? `color:#667eea;text-decoration:none;` 
-	                : `color:#999;cursor:not-allowed;`;
+                const clickableStyle = isClickable
+                    ? `color:#2d2a3e;text-decoration:none;`     // was #667eea
+                    : `color:#999;cursor:not-allowed;`;
 	            return `
 	                <${isClickable ? 'a' : 'span'} 
 	                    ${isClickable ? `href="#" data-index="${dataIndex}"` : ''}
 	                    title="${displayName} (${displayID})"
-	                    style="display:inline-flex;align-items:center;max-width:70px;${clickableStyle}font-size:11px;white-space:nowrap;">
+	                    style="display:inline-flex;align-items:center;max-width:70px;${clickableStyle}font-size:13px;white-space:nowrap;">
 	                    <span style="font-weight:500;overflow:hidden;text-overflow:ellipsis;">${truncatedName}</span>
-	                    <span style="font-size:9px;color:${isClickable ? '#999' : '#bbb'};margin-left:2px;overflow:hidden;text-overflow:ellipsis;">${truncatedID}</span>
+	                    <span style="font-size:11px;color:${isClickable ? '#999' : '#bbb'};margin-left:2px;overflow:hidden;text-overflow:ellipsis;">${truncatedID}</span>
 	                </${isClickable ? 'a' : 'span'}>
 	            `;
 	        } else {
-	            const displayText = `${truncatedName} (${truncatedID})`;
+	            const displayText = truncateText(displayName, 24); 
 	            if (isClickable) {
 	                return `<a href="#" data-index="${dataIndex}" title="${displayName} (${displayID})">${displayText}</a>`;
 	            } else {
@@ -11545,12 +11685,37 @@ class SchemaOrchestrator {
 	    // Apply to DOM
 	    const breadcrumb = document.getElementById('breadcrumb');
 	    breadcrumb.innerHTML = html;
+        
+        // ── Saved-spaces dropdown ───────────────────────────────────────
+        const spacesAppId = this.currentApp?.id;
+        if (spacesAppId) {
+            this._rememberCurrentSpace(spacesAppId);
+            const others = this._savedSpaces(spacesAppId).filter(s => !s.current);
+            if (others.length) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'crumb-spaces-btn';
+                btn.title = 'Your ' + (this.currentApp.name || '') + ' spaces';
+                btn.setAttribute('aria-label', 'Switch space');
+                btn.setAttribute('aria-haspopup', 'menu');
+                btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+                btn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const open = document.getElementById('spaces-menu');
+                    if (open) { open.remove(); return; }
+                    this._openSpacesMenu(btn, spacesAppId);
+                });
+                breadcrumb.appendChild(btn);
+            }
+        }
+
 
 	    // Mobile styling
 	    if (isMobile) {
 	        Object.assign(breadcrumb.style, {
-	            padding: '6px 10px',
-	            fontSize: '10px',
+	            padding: '6px 14px',
+	            fontSize: '12px',
 	            gap: '1px',
 	            maxWidth: 'calc(100vw - 20px)',
 	            overflowX: 'auto',

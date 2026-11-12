@@ -24,6 +24,14 @@ var FlakeAnimator = (function() {
 
     // ── Palettes ──────────────────────────────────────────────────
     var PALETTES = {
+        'flake-blue': {
+            barBg:   '#ffffff',
+            barText: '#2d2a3e',
+            barDot:  '#f59e0b',
+            spokeFn: function(t) { return 'hsl('+(222-t*8)+',82%,'+(46+t*18)+'%)'; },
+            tipFn:   function(t) { return 'hsl('+(214-t*6)+',90%,'+(64+t*14)+'%)'; },
+            center:  '#2563eb'
+        },
         'indigo-violet': {
             barBg:   '#4f46e5',
             barText: '#fff',
@@ -341,7 +349,7 @@ var FlakeAnimator = (function() {
 	    ctx.lineTo(0, radius);
 	    ctx.quadraticCurveTo(0, 0, radius, 0);
 	    ctx.closePath();
-	    ctx.strokeStyle = '##64748b';
+	    ctx.strokeStyle = '#64748b';
 	    ctx.lineWidth = 2;
 	    ctx.stroke();
 	};
