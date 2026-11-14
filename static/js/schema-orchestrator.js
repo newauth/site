@@ -1247,13 +1247,11 @@ class SchemaOrchestrator {
 		    try {
 		        const urlInfo = this.parseUrlForDataFetch();
 
-		        // ✅ No URL - show app selector for owner, empty for non-owner
-		        if (!urlInfo || !urlInfo.appId) {
-		            if (isowner) {
-		                await this.loadAppSelector();
-		            }
-		            return;
-		        }
+                // ✅ No app in the URL → /.apps: the owner sees every app, visitors see the showcase
+                if (!urlInfo || !urlInfo.appId) {
+                    await this.loadAppSelector();
+                    return;
+                }
 
 		        console.log('[init] Parsed URL:', urlInfo);
 
@@ -5523,14 +5521,15 @@ class SchemaOrchestrator {
 	    if (!urlInfo || !urlInfo.appId) {
 	        this.currentApp = null;
 	        this.currentPath = [];
-	        this.data = {
-	            items: schemas.map(schema => ({
-	                ID: schema.id,
-	                displayID: schema.id,
-	                name: schema.name,
-	                entityType: 'app'
-	            }))
-	        };
+            this.data = {
+                items: schemas.map(schema => ({
+                    ID: schema.id,
+                    displayID: schema.id,
+                    name: schema.name,
+                    entityType: 'app',
+                    showcase: schema.showcase || null      // ← new
+                }))
+            };
 	        this.render();
 	        if (this.breadcrumb) this.updateBreadcrumb();
 	        if (this.watermark) this.updateWatermark();
@@ -5542,51 +5541,81 @@ class SchemaOrchestrator {
 		    await this.selectApp(urlInfo.appId);
 		}
 	    
-	    if (!isowner && schemas.length < 2) {
+	    if (!isowner && schemas.filter(s => s.showcase).length < 2) {
 	        window.app.hideAppSelectorButton();
 	    }
 	}
 
-	async openAppSelector() {
-	    var self = this;
+    async openAppSelector() {
+        var self = this;
+        const owner = typeof isowner !== 'undefined' && !!isowner;
 
-	    const modal = document.getElementById('app-selector-modal');
-	    const content = document.getElementById('app-selector-content');
-	    const schemas = await this.db.getAppSchemas();
+        const modal = document.getElementById('app-selector-modal');
+        const content = document.getElementById('app-selector-content');
+        const allSchemas = await this.db.getAppSchemas();
 
-	    content.innerHTML = '<div class="form-group"><label>Select Application:</label></div>';
+        // Visitors: featured apps only, in showcase order. Owner: everything.
+        const schemas = owner
+            ? allSchemas
+            : allSchemas
+                .filter(s => s.showcase)
+                .sort((a, b) => (a.showcase.order ?? 99) - (b.showcase.order ?? 99));
 
-	    schemas.forEach(function(schema) {
-	        const card = document.createElement('div');
-	        card.className = 'schema-card';
-	        card.style.cursor = 'pointer';
-	        card.innerHTML = '<h3>' + schema.name + '</h3>' +
-	            '<p style="color: #666; margin-top: 8px;">' + schema.description + '</p>' +
-	            '<p style="color: #999; font-size: 13px; margin-top: 8px;">' +
-	            'Hierarchy: ' + schema.hierarchy.join(' → ') +
-	            '</p>';
+        content.innerHTML = '<div class="form-group"><label>Select Application:</label></div>';
 
-	        card.addEventListener('click', async function() {
-	            // ✅ UPDATE URL BEFORE SELECTING APP
-	            window.history.pushState({}, '', `/t/apps/${schema.id}`);
-	            
-	            // Select the app
-	            await self.selectApp(schema.id);
-	            
-	            // ✅ RE-RENDER EVERYTHING
-	            self.render();
-	            self.updateBreadcrumb();
-	            self.updateWatermark();
-	            
-	            // Close modal
-	            modal.style.display = 'none';
-	        });
+        schemas.forEach(function(schema) {
+            const sc = schema.showcase || {};
+            const isCurrent = self.currentApp?.id === schema.id;
 
-	        content.appendChild(card);
-	    });
+            const card = document.createElement('div');
+            card.className = 'schema-card';
+            card.style.cursor = 'pointer';
+            card.setAttribute('role', 'button');
+            card.tabIndex = 0;
 
-	    modal.style.display = 'block';
-	}
+            // Name, with the app's colour as a small dot when it has one
+            const title = document.createElement('h3');
+            title.style.cssText = 'display:flex;align-items:center;gap:8px;margin:0;';
+            if (sc.color) {
+                const swatch = document.createElement('span');
+                swatch.style.cssText = `width:12px;height:12px;border-radius:50%;background:${sc.color};flex:none;`;
+                title.appendChild(swatch);
+            }
+            title.appendChild(document.createTextNode(schema.name + (isCurrent ? ' (current)' : '')));
+            card.appendChild(title);
+
+            // Plain-language line: showcase tagline first, schema description as fallback
+            const desc = document.createElement('p');
+            desc.style.cssText = 'color:#666;margin-top:8px;';
+            desc.textContent = sc.tagline || schema.description || '';
+            card.appendChild(desc);
+
+            // Technical detail for the owner only
+            if (owner && Array.isArray(schema.hierarchy)) {
+                const tech = document.createElement('p');
+                tech.style.cssText = 'color:#999;font-size:13px;margin-top:8px;';
+                tech.textContent = 'Hierarchy: ' + schema.hierarchy.join(' → ') + (schema.showcase ? '' : ' · not public');
+                card.appendChild(tech);
+            }
+
+            const choose = async function() {
+                window.history.pushState({}, '', `/t/apps/${schema.id}`);
+                await self.selectApp(schema.id);
+                self.render();
+                self.updateBreadcrumb();
+                self.updateWatermark();
+                modal.style.display = 'none';
+            };
+            card.addEventListener('click', choose);
+            card.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); }
+            });
+
+            content.appendChild(card);
+        });
+
+        modal.style.display = 'block';
+    }
 
 	async selectApp(appId) {
 	    if (!appId || !appId.trim()) {
@@ -8287,10 +8316,406 @@ class SchemaOrchestrator {
 		    
 		    return { minTime, maxTime, timeSpan };
 		}
+        
+           _renderShowcase(canvas, items) {
+               const owner = typeof isowner !== 'undefined' && !!isowner;
+               const isMobile = window.innerWidth <= 768;
+               const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+               this._stopShowcase();
+               canvas.innerHTML = '';
+
+               const featured = items
+                   .filter(a => a && a.showcase)
+                   .sort((a, b) => (a.showcase.order ?? 99) - (b.showcase.order ?? 99));
+               const others = owner ? items.filter(a => a && !a.showcase) : [];
+
+               // ── Title, drawn like a poll's watermark ──────────────────────────
+               const wm = document.createElement('div');
+               wm.className = 'showcase-watermark';
+               wm.setAttribute('aria-hidden', 'true');
+               wm.innerHTML = '<div class="sw-org">newauth</div><div class="sw-title">DOT APPS</div><div class="sw-line">EVERYTHING IS CLEARER WITH DOTS</div>';
+               canvas.appendChild(wm);
+
+               if (isMobile && featured.length) {
+                   const hint = document.createElement('div');
+                   hint.className = 'showcase-hint';
+                   hint.textContent = 'Tap a dot to see what it does';
+                   canvas.appendChild(hint);
+               }
+
+               // ── Sizes: bigger = more saved spaces for that app on this machine ──
+               const spaceCount = (a) => {
+                   try {
+                       const raw = localStorage.getItem('savedContexts_' + (a.ID || a.id || ''));
+                       const v = raw ? JSON.parse(raw) : null;
+                       return Array.isArray(v) ? v.length : (v && typeof v === 'object' ? Object.keys(v).length : 0);
+                   } catch (_) { return 0; }
+               };
+               const W = canvas.clientWidth, H = canvas.clientHeight;
+               const S = Math.min(W, H);
+               const counts = featured.map(spaceCount);
+               const maxCount = Math.max(0, ...counts);
+               const featuredSize = (n) => maxCount === 0
+                   ? 0.19                                   // nobody has spaces yet: all equal
+                   : 0.15 + 0.12 * Math.sqrt(n / maxCount); // 0 spaces → 15%, most-used → 27%
+               const entries = [
+                   ...featured.map((a, i) => ({ app: a, featured: true, spaces: counts[i], size: Math.round(S * featuredSize(counts[i])) })),
+                   ...others.map(a => ({ app: a, featured: false, spaces: 0, size: Math.round(Math.max(44, S * 0.08)) }))
+               ];
+
+               // ── Positions: same FNV-1a hash scatter as the entity selector ────
+               const hashXY = (input) => {
+                   let h = 0x811c9dc5;
+                   for (let i = 0; i < input.length; i++) { h ^= input.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
+                   return [(h & 0xFFFF) / 0xFFFF, ((h >> 16) & 0xFFFF) / 0xFFFF];
+               };
+               const pad = 24;
+               const minY = isMobile ? 210 : 80;
+               const pts = entries.map(e => {
+                   const r = e.size / 2;
+                   const [rx, ry] = hashXY(String(e.app.ID || e.app.id || e.app.name || ''));
+                   return {
+                       x: pad + r + rx * Math.max(1, W - 2 * pad - 2 * r),
+                       y: minY + r + ry * Math.max(1, H - minY - pad - 2 * r),
+                       r: r
+                   };
+               });
+               // Nudge apart so big dots never overlap
+               for (let it = 0; it < 120; it++) {
+                   for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
+                       const a = pts[i], b = pts[j];
+                       let dx = b.x - a.x, dy = b.y - a.y;
+                       const d = Math.hypot(dx, dy) || 0.01, min = a.r + b.r + 24;
+                       if (d < min) {
+                           const push = (min - d) / 2; dx /= d; dy /= d;
+                           a.x -= dx * push; a.y -= dy * push; b.x += dx * push; b.y += dy * push;
+                       }
+                   }
+                   pts.forEach(p => {
+                       p.x = Math.min(W - pad - p.r, Math.max(pad + p.r, p.x));
+                       p.y = Math.min(H - pad - p.r, Math.max(minY + p.r, p.y));
+                   });
+               }
+
+               // ── Dots ──────────────────────────────────────────────────────────
+               const fit = (label, size) => Math.max(10, Math.round(Math.min(size * 0.22, (size * 0.8) / (Math.max(1, label.length) * 0.58))));
+
+               entries.forEach((e, i) => {
+                   const a = e.app, p = pts[i];
+                   const name = a.name || a.ID || a.id || '';
+                   const color = !e.featured ? '#b8b6c2'
+                       : e.spaces > 0 ? (a.showcase.color || this.getEntityDotColor(a, true))
+                       : '#8e8c99';                         // no space here yet: gray (dark enough for white text)
+                   const label = e.featured ? name : name.substring(0, 3).toUpperCase();
+
+                   const btn = document.createElement('button');
+                   btn.type = 'button';
+                   btn.className = 'dot showcase-dot' + (e.featured ? '' : ' is-plain');
+                   btn.style.setProperty('--c', color);
+                   Object.assign(btn.style, {
+                       left: `${p.x - p.r}px`, top: `${p.y - p.r}px`,
+                       width: `${e.size}px`, height: `${e.size}px`,
+                       backgroundColor: color, fontSize: `${fit(label, e.size)}px`
+                   });
+                   btn.textContent = label;
+
+                   if (e.featured) {
+                       const mine = e.spaces ? ` (${e.spaces} saved space${e.spaces === 1 ? '' : 's'} on this device)` : '';
+                       btn.setAttribute('aria-label', `${name}: ${a.showcase.tagline || ''}${mine}`);
+                       if (e.spaces) btn.title = `${e.spaces} saved space${e.spaces === 1 ? '' : 's'}`;
+                    
+                       btn.addEventListener('mouseenter', () => {
+                           if (window.innerWidth > 768) { this._showcaseTouched = true; this._openShowcaseCard(btn, a, p); }
+                       });
+                       btn.addEventListener('click', (ev) => {
+                           ev.stopPropagation();
+                           this._showcaseTouched = true;
+                           this._openShowcaseCard(btn, a, p, { focusCta: true });
+                       });
+                   } else {
+                       btn.title = name;
+                       btn.setAttribute('aria-label', name);
+                       btn.addEventListener('click', (ev) => {
+                           ev.stopPropagation();
+                           this.handleEntitySelectorClick(a, true, false);
+                       });
+                   }
+                   canvas.appendChild(btn);
+                   e.el = btn; e.pos = p;
+               });
+
+               // ── Desktop: open each featured app in turn until the visitor interacts
+               this._showcaseTouched = false;
+               const cycle = entries.filter(e => e.featured);
+               if (!isMobile && !reduceMotion && cycle.length) {
+                   let idx = 0;
+                   const step = () => {
+                       if (this._showcaseTouched || !canvas.querySelector('.showcase-dot')) { this._stopShowcaseCycle(); return; }
+                       const e = cycle[idx++ % cycle.length];
+                       this._openShowcaseCard(e.el, e.app, e.pos, { auto: true });
+                   };
+                   step();
+                   this._showcaseCycle = setInterval(step, 10000);
+               }
+           }
+
+           _openShowcaseCard(dot, app, pos, opts) {
+               opts = opts || {};
+               if (this._showcaseOpen && this._showcaseOpen.dot === dot) return;
+               this._closeShowcaseCard();
+
+               const canvas = document.getElementById('canvas-area');
+               if (!canvas) return;
+               const sc = app.showcase || {};
+               const isMobile = window.innerWidth <= 768;
+               const appId = app.ID || app.id;
+
+               const card = document.createElement('div');
+               card.className = 'showcase-card' + (isMobile ? ' is-sheet' : '');
+               card.setAttribute('role', 'dialog');
+               card.setAttribute('aria-label', app.name || appId);
+               card.innerHTML =
+                   '<div class="sc-head"><div class="sc-name"></div><div class="sc-tag"></div></div>' +
+                   '<div class="sc-body">' +
+                       '<div class="sc-demo" aria-hidden="true"><div class="sc-demo-title"></div><div class="sc-stage"></div></div>' +
+                       '<div class="sc-caption"></div>' +
+                       '<p class="sc-desc"></p>' +
+                       '<a class="sc-cta"></a>' +
+                   '</div>';
+
+               // Text via textContent: schema copy is shown as text, never as markup
+               card.querySelector('.sc-head').style.setProperty('--c', sc.ink || sc.color || '#2d2a3e');
+               card.querySelector('.sc-name').textContent = app.name || appId;
+               card.querySelector('.sc-tag').textContent = sc.tagline || '';
+               card.querySelector('.sc-demo-title').textContent = sc.demoTitle || '';
+               card.querySelector('.sc-desc').textContent = sc.description || '';
+               const cta = card.querySelector('.sc-cta');
+               cta.href = `/.apps/${encodeURIComponent(appId)}`;
+               cta.textContent = `${sc.cta || 'Try ' + (app.name || appId)} →`;
+               cta.style.background = sc.ink || sc.color || '#2d2a3e';
+
+               canvas.appendChild(card);
+
+               let cleanup = null;
+               if (!isMobile) {
+                   // Open from the dot's corner, extending toward the centre of the canvas
+                   // (same rule as transformDotToCard), then keep it 16px inside the edges.
+                   const W = canvas.clientWidth, H = canvas.clientHeight;
+                   const w = card.offsetWidth, h = card.offsetHeight;
+                   const r = pos.r;
+                   const isRight  = pos.x > W / 2;
+                   const isBottom = pos.y > H / 2;
+
+                   let left = isRight  ? (pos.x + r) - w : pos.x - r;   // right half: card's right edge on the dot's right edge
+                   let top  = isBottom ? (pos.y + r) - h : pos.y - r;   // bottom half: card's bottom edge on the dot's bottom edge
+                   left = Math.max(16, Math.min(W - w - 16, left));
+                   top  = Math.max(16, Math.min(H - h - 16, top));
+
+                   card.style.left = `${left}px`;
+                   card.style.top  = `${top}px`;
+                   card.style.transformOrigin = `${pos.x - left}px ${pos.y - top}px`;   // grows out of the dot
+                   dot.style.visibility = 'hidden';
+                   dot.style.visibility = 'hidden';
+
+                   let leaveTimer;
+                   card.addEventListener('pointerenter', () => { this._showcaseTouched = true; clearTimeout(leaveTimer); });
+                   card.addEventListener('pointerleave', () => {
+                       leaveTimer = setTimeout(() => { if (this._showcaseOpen?.card === card) this._closeShowcaseCard(); }, 350);
+                   });
+                   cleanup = () => clearTimeout(leaveTimer);
+               } else {
+                   // Bottom sheet; a tap outside closes it
+                   const outside = (ev) => {
+                       if (card.contains(ev.target) || ev.target.closest?.('.showcase-dot')) return;
+                       this._closeShowcaseCard();
+                   };
+                   setTimeout(() => document.addEventListener('click', outside, true), 0);
+                   cleanup = () => document.removeEventListener('click', outside, true);
+               }
+
+               // Demo loop
+               const stage = card.querySelector('.sc-stage');
+               const caption = card.querySelector('.sc-caption');
+               if (!sc.demo) card.querySelector('.sc-demo').remove();
+               let t = 0;
+               const paint = () => {
+                   if (!sc.demo) return;
+                   const d = this._showcaseDemo(sc.demo, t++);
+                   this._paintShowcaseDemo(stage, d.marks);
+                   caption.textContent = d.caption;
+               };
+               paint();
+               const timer = setInterval(() => { if (!card.isConnected) { clearInterval(timer); return; } paint(); }, 650);
+
+               this._showcaseOpen = { dot, card, timer, cleanup };
+               if (opts.focusCta) cta.focus();
+           }
+
+           _closeShowcaseCard() {
+               const o = this._showcaseOpen;
+               if (!o) return;
+               this._showcaseOpen = null;
+               clearInterval(o.timer);
+               if (o.cleanup) o.cleanup();
+
+               const { card, dot } = o;
+               const finish = () => {
+                   card.remove();
+                   // Don't reveal the dot if it has already been reopened in the meantime
+                   if (this._showcaseOpen?.dot !== dot) dot.style.visibility = '';
+               };
+
+               const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+               if (reduce) { finish(); return; }
+
+               card.classList.add('is-closing');
+               card.addEventListener('animationend', finish, { once: true });
+               setTimeout(finish, 500);   // fallback if animationend doesn't fire
+           }
+
+           _stopShowcaseCycle() {
+               clearInterval(this._showcaseCycle);
+               this._showcaseCycle = null;
+           }
+
+           _stopShowcase() {
+               this._stopShowcaseCycle();
+               this._closeShowcaseCard();
+           }
+
+           // Draws the demo marks, reusing elements so size/position changes animate
+           _paintShowcaseDemo(stage, marks) {
+               stage._els = stage._els || new Map();
+               const seen = new Set();
+               marks.forEach(m => {
+                   seen.add(m.label);
+                   let rec = stage._els.get(m.label);
+                   if (!rec) {
+                       const el = document.createElement('div');
+                       el.className = 'sc-mark';
+                       el.innerHTML = '<span class="sc-mark-text"></span><span class="sc-ring"></span><span class="sc-alert">!</span>';
+                       const cap = document.createElement('span');
+                       cap.className = 'sc-markcap';
+                       stage.append(el, cap);
+                       rec = { el, cap, text: el.querySelector('.sc-mark-text'), ring: el.querySelector('.sc-ring'), alert: el.querySelector('.sc-alert') };
+                       stage._els.set(m.label, rec);
+                   }
+                   Object.assign(rec.el.style, {
+                       left: `${m.x}px`, top: `${m.y}px`, width: `${m.w}px`, height: `${m.h}px`,
+                       borderRadius: m.r, fontSize: `${m.f}px`, backgroundColor: m.c
+                   });
+                   rec.el.style.setProperty('--c', m.c);
+                   rec.text.textContent = m.label;
+                   rec.ring.hidden = !m.ring;
+                   rec.alert.hidden = !m.alert;
+                   rec.cap.hidden = !m.cap;
+                   rec.cap.textContent = m.cap || '';
+                   rec.cap.style.left = `${m.x}px`;
+                   rec.cap.style.top = `${m.capY}px`;
+               });
+               for (const [key, rec] of stage._els) {
+                   if (!seen.has(key)) { rec.el.remove(); rec.cap.remove(); stage._els.delete(key); }
+               }
+           }
+
+           // Canned demos — no real data. Each returns marks inside a 300×130 stage.
+           _showcaseDemo(kind, t) {
+               const mk = (x, y, s, c, label, extra) => {
+                   const m = Object.assign({ x, y, w: Math.round(s), h: Math.round(s), r: '50%', c, label, f: 0, ring: false, alert: false, cap: '', capY: 0 }, extra || {});
+                   if (!m.f) {
+                       const len = Math.max(1, String(m.label).length);
+                       m.f = Math.max(8, Math.round(Math.min(m.h * 0.42, (m.w * 0.8) / (len * 0.6))));
+                   }
+                   return m;
+               };
+
+               if (kind === 'conf') {
+                   const people = [['AK', '#5b3df5'], ['JL', '#ff1f5a'], ['MO', '#14b8a6'], ['SR', '#f59e0b'], ['TP', '#c55df6'], ['DW', '#4fc3dc'], ['EN', '#7a64c9']];
+                   const joined = Math.min(people.length, 1 + Math.floor((t % 32) / 2));
+                   const turn = Math.floor(t / 5);
+                   const speaker = turn % joined;
+
+                   // The two people who spoke just before stay on video as small tiles
+                   const recent = [];
+                   for (let k = 1; k <= 2 && recent.length < 2 && k < joined; k++) {
+                       const idx = ((turn - k) % joined + joined) % joined;
+                       if (idx !== speaker && !recent.includes(idx)) recent.push(idx);
+                   }
+
+                   const tileSlots = [[214, 32], [270, 32]];
+                   const dotSlots  = [[196, 78], [232, 100], [270, 76], [262, 116]];
+                   let d = 0;
+
+                   const marks = people.slice(0, joined).map((p, i) => {
+                       if (i === speaker) {
+                           return mk(96, 66, 0, p[1], p[0], { w: 132, h: 84, r: '12px', f: 22, ring: true });
+                       }
+                       const tile = recent.indexOf(i);
+                       if (tile !== -1) {
+                           const s = tileSlots[tile];
+                           return mk(s[0], s[1], 0, p[1], p[0], { w: 52, h: 34, r: '8px', f: 12 });
+                       }
+                       const s = dotSlots[d++ % dotSlots.length];
+                       return mk(s[0], s[1], 26, p[1], p[0], { f: 10 });
+                   });
+
+                   return { marks, caption: `${joined} in the call · ${people[speaker][0]} speaking` };
+               }
+               
+               if (kind === 'captable') {
+                   const stage = (t % 36) < 12 ? 0 : ((t % 36) < 24 ? 1 : 2);
+                   let holders = [['Ana', 50, '#5b3df5'], ['Ben', 35, '#ff1f5a'], ['Pool', 15, '#c55df6']];
+                   if (stage >= 1) { holders = holders.map(h => [h[0], h[1] * 0.8, h[2]]); holders.push(['Seed', 20, '#14b8a6']); }
+                   if (stage >= 2) { holders = holders.map(h => [h[0], h[1] * 0.75, h[2]]); holders.push(['Series A', 25, '#f59e0b']); }
+                   const pos = [[58, 64], [132, 48], [190, 74], [238, 46], [276, 92]];
+                   const marks = holders.map((h, i) => {
+                       const s = 24 + 60 * Math.sqrt(h[1] / 100);
+                       return mk(pos[i][0], pos[i][1], s, h[2], h[0], { cap: `${Math.round(h[1])}%`, capY: pos[i][1] + s / 2 + 3 });
+                   });
+                   const labels = ['Founders and option pool', 'After a seed round', 'After a Series A'];
+                   return { marks, caption: `${labels[stage]} · bigger dot = bigger stake` };
+               }
+
+               if (kind === 'inventory') {
+                   const items = [['Mugs', 40, 22, 0], ['Caps', 30, 16, 5], ['Tees', 50, 28, 11], ['Pins', 24, 13, 3], ['Bags', 36, 19, 8]];
+                   const xs = [40, 100, 158, 216, 266], ys = [42, 80, 48, 82, 44];
+                   const low = [];
+                   const marks = items.map((it, i) => {
+                       const stock = Math.round(it[1] * (1 - ((t + it[3]) % it[2]) / it[2]));
+                       const left = stock / it[1];
+                       const isLow = left < 0.25;
+                       if (isLow) low.push(it[0]);
+                       const s = 30 + 32 * Math.sqrt(1 - left);
+                       const c = isLow ? '#e53935' : (left < 0.5 ? '#f59e0b' : '#22a35a');
+                       return mk(xs[i], ys[i], s, c, it[0], { alert: isLow, cap: `${stock} left`, capY: ys[i] + s / 2 + 3 });
+                   });
+                   return { marks, caption: low.length ? `${low.join(', ')} running low` : 'Bigger and red = running low' };
+               }
+
+               // poll (default)
+               const names = ['1', '2', '3', '5', '8'];
+               const seq = [2, 3, 3, 5, 3, 2, 3, 5, 8, 3, 2, 3, 1, 3, 5, 3, 2, 3, 3, 5, 2, 3, 8, 3, 5, 3];
+               const shown = Math.min(t % (seq.length + 8), seq.length);
+               const counts = names.map(() => 0);
+               for (let i = 0; i < shown; i++) counts[names.indexOf(String(seq[i]))]++;
+               const distinct = Array.from(new Set(counts)).sort((a, b) => b - a);
+               const xs = [52, 96, 164, 232, 250], ys = [44, 96, 60, 98, 36];
+               const colors = ['#ff1f5a', '#5b3df5', '#c55df6', '#4fc3dc', '#d9846a'];
+               const marks = names.map((nm, i) => {
+                   let s = 32;
+                   if (distinct.length > 1) s = 20 + 40 * Math.pow(1 - distinct.indexOf(counts[i]) / (distinct.length - 1), 1.4);
+                   return mk(xs[i], ys[i], s, colors[i], nm);
+               });
+               return { marks, caption: `${shown} votes so far · bigger dot = more votes` };
+           }
+
 		
 		renderEntitySelector() {
 		    const canvas = document.getElementById('canvas-area');
 		    if (!canvas || !this.data?.items?.length) return;
+            
+            if (!this.currentApp) { this._renderShowcase(canvas, this.data.items); return; }
 			
 			// ✅ ADD THIS AT START OF renderEntitySelector()
 			const visualScores = this.calculateVisualScores(this.data.items, 'entity-selector');
@@ -11632,60 +12057,41 @@ class SchemaOrchestrator {
 	        }
 	    };
 
-		// Start with Home
-		let html = '<a href="#" data-index="0">Home</a>';
+        // Escape user-written names before they go into HTML
+        const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+            ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-		// Add app name (always clickable for app owners)
-		if (this.currentApp) {
-		    const appName = truncateText(this.currentApp.name, 15);
-		    // ✅ FIXED: App ID always clickable for app owners (any depth)
-		    if (isowner) {
-		        html += ` / <a href="#" data-index="1" title="${this.currentApp.name}">${appName}</a>`;
-		    } else {
-		        html += ` / <span title="${this.currentApp.name}">${appName}</span>`;
-		    }
-		}
-	    // Add path segments
-	    console.log('Current path data for breadcrumb:');
-	    this.currentPath.forEach((seg, idx) => {
-	        console.log(`  Path[${idx}]:`, {shortName: seg.shortName, displayID: seg.displayID, id: seg.id, entityType: seg.entityType });
-	    });
-	    
-	    // Determine if current user is data owner
-	    const isDataOwner = this.isDataOwner();
-	    
-	    this.currentPath.forEach((seg, idx) => {
-	        // Always use displayID for consistent formatting
-	        const displayID = seg.displayID || this.db.hashUUID(seg.id);
-	        const displayName = seg.shortName || displayID;
+        // Home → the /.apps showcase
+        let html = '<a href="/.apps" data-index="0" data-nav="page">Home</a>';
 
-			// ✅ FINAL CLICKABILITY LOGIC
-			let isClickable = true;
+        // App → its landing page (resumes the most recent saved space). Clickable for everyone.
+        if (this.currentApp) {
+            const appName = esc(truncateText(this.currentApp.name, 15));
+            const appUrl = '/.apps/' + encodeURIComponent(this.currentApp.id);
+            html += ` / <a href="${appUrl}" data-index="1" data-nav="page" title="${esc(this.currentApp.name)}">${appName}</a>`;
+        }
 
-			if (isDataOwner) {
-			    // Browser 1: All path segments are clickable
-			    isClickable = true;
-			} else {
-			    // Browser 2: Only allow navigation back to immediate parent levels
-			    // Don't allow jumping to root/tenant level
-			    if (this.currentPath.length <= 1) {
-			        // At tenant or customer level - no navigation needed
-			        isClickable = false;
-			    } else {
-			        // At concern level or deeper - allow navigation to ancestors EXCEPT tenant
-			        // idx 0 = tenant (never clickable for Browser 2)
-			        // idx >= 1 = customer and below (clickable if within current path)
-			        isClickable = (idx > 0 && idx <= this.currentPath.length - 1);
-			    }
-			}
+        // Determine if current user is data owner
+        const isDataOwner = this.isDataOwner();
 
-	        html += ' / ' + formatSegment(displayName, displayID, isClickable, idx + 2);
-	    });
+        this.currentPath.forEach((seg, idx) => {
+            // Always use displayID for consistent formatting
+            const displayID = seg.displayID || this.db.hashUUID(seg.id);
+            const displayName = seg.shortName || displayID;
 
-	    // Apply to DOM
-	    const breadcrumb = document.getElementById('breadcrumb');
-	    breadcrumb.innerHTML = html;
-        
+            // Owner: every segment clickable.
+            // Visitor: only ancestors below the tenant, and only once deeper than the tenant.
+            const isClickable = isDataOwner
+                ? true
+                : (this.currentPath.length > 1 && idx > 0 && idx <= this.currentPath.length - 1);
+
+            html += ' / ' + formatSegment(displayName, displayID, isClickable, idx + 2);
+        });
+
+        // Apply to DOM
+        const breadcrumb = document.getElementById('breadcrumb');
+        breadcrumb.innerHTML = html;
+                
         // ── Saved-spaces dropdown ───────────────────────────────────────
         const spacesAppId = this.currentApp?.id;
         if (spacesAppId) {
