@@ -4226,7 +4226,7 @@ class SchemaOrchestrator {
 	            return id;
 	        });
 	        
-	        const url = `/t/apps/${targetAppId}/${hashedPathIds.join('/')}`;
+	        const url = `/.apps/${targetAppId}/${hashedPathIds.join('/')}`;
 	        window.location.href = url;
 	    }
 	}
@@ -5599,7 +5599,7 @@ class SchemaOrchestrator {
             }
 
             const choose = async function() {
-                window.history.pushState({}, '', `/t/apps/${schema.id}`);
+                window.history.pushState({}, '', `/.apps/${schema.id}`);
                 await self.selectApp(schema.id);
                 self.render();
                 self.updateBreadcrumb();
@@ -5625,7 +5625,7 @@ class SchemaOrchestrator {
 
 	    var previousAppId = this.currentApp && this.currentApp.id;
 	    if (previousAppId && previousAppId !== appId) {
-	        window.location.href = '/t/apps/' + appId;
+	        window.location.href = '/.apps/' + appId;
 	        return;
 	    }
 
@@ -8963,7 +8963,7 @@ class SchemaOrchestrator {
 		        console.log('[handleEntitySelectorClick] APP SELECTOR - navigating to app');
 		        const appId = item.ID || item.id;
 		        console.log('[handleEntitySelectorClick] App ID:', appId);
-		        const newUrl = `/t/apps/${appId}`;
+		        const newUrl = `/.apps/${appId}`;
 		        console.log('[handleEntitySelectorClick] New URL:', newUrl);
 		        
 		        window.history.pushState({ appId: appId, fromAppSelector: true }, '', newUrl);
@@ -11997,7 +11997,7 @@ class SchemaOrchestrator {
 
 
 	updateUrl() {
-	    const baseUrl = '/t/apps/';
+	    const baseUrl = '/.apps/';
 	    const appId = this.currentApp?.id || 'custsupport';
 	    
 	    if (this.currentPath.length === 0) {
@@ -12139,87 +12139,16 @@ class SchemaOrchestrator {
 	        });
 	    }
 
-	    // Click handlers
-		breadcrumb.querySelectorAll('a').forEach(link => {
-		    link.addEventListener('click', async (e) => {
-		        e.preventDefault();
-		        const index = parseInt(e.currentTarget.dataset.index, 10);
-		        
-		        const isDataOwner = this.isDataOwner();
-		        const currentPathLength = this.currentPath.length; 
-
-		        // ✅ INDEX 0: HOME - FIXED WITH DIRECT NAVIGATION
-		        if (index === 0) {
-		            if (!this.currentApp) {
-		                console.log('[Breadcrumb] Already at root');
-		                return;
-		            }
-		            
-		            // ✅ CRITICAL FIX: DIRECT NAVIGATION FOR APP OWNERS (NO PUSHSTATE + RELOAD)
-		            if (isowner) {
-		                console.log('[Breadcrumb] App owner clicked Home → Navigating to /t/apps');
-		                // ✅ USE DIRECT ASSIGNMENT - GUARANTEES NAVIGATION
-		                window.location.href = '/t/apps'; 
-		                return; // Prevents any further execution
-		            }
-		            
-					// ✅ NON-OWNERS / DATA OWNERS: Navigate home using savedContext
-					const urlInfo = this.parseUrlForDataFetch();
-					const savedContexts = this.getLastViewedContext(urlInfo?.appId);
-					const savedContext = savedContexts?.[0];
-					 
-					if (savedContext && savedContext.path?.length > 0) {
-					    this.currentPath = [];
-					    for (let i = 0; i < savedContext.path.length; i++) {
-					        const id = savedContext.path[i];
-					        let displayID = id;
-					        if (displayID.includes('-')) {
-					            displayID = this.db.hashUUID(id);
-					        }
-					        const entityType = this.currentApp.hierarchy[i];
-					 
-					        // Resolve name from this.data — the full tree is already in memory.
-					        // items[0] is the investor entity with name:'bdsd', no fetch needed.
-					        const existingItem = this.data?.items?.find(item =>
-					            item.ID === id || item.displayID === displayID
-					        );
-					        const resolvedName = existingItem
-					            ? this.getShortName(existingItem, entityType)
-					            : null;
-					 
-					        this.currentPath.push({
-					            id: id,
-					            displayID: displayID,
-					            shortName: resolvedName || id.substring(0, 8),
-					            entityType: entityType
-					        });
-					    }
-					 
-					    this.updateUrl();
-					    this.render();
-					    this.updateBreadcrumb();
-					 
-					} else {
-					    this.currentPath = [];
-					    this.updateUrl();
-					    await this.loadAppSelector();
-					    this.data = { items: [] };
-					    this.render();
-					    this.updateBreadcrumb();
-					}
-
-		            return;
-		        }
-		        
-		        // ✅ INDEX 1: APP ID LINK - PRESERVED FROM YOUR WORKING VERSION
-		        if (index === 1 && isowner && this.currentPath.length === 0) {
-		            // App name clicked by owner at root
-		            this.currentPath = [];
-		            this.updateUrl();
-		            this.render();
-		            this.updateBreadcrumb();
-		            return;
-		        }
+        // Click handlers
+        breadcrumb.querySelectorAll('a').forEach(link => {
+            link.addEventListener('click', async (e) => {
+                // Home (/.apps) and the app crumb (/.apps/<app>) are real page links
+                if (link.dataset.nav === 'page') {
+                    if (link.pathname === window.location.pathname) e.preventDefault(); // already there
+                    return;
+                }
+                e.preventDefault();
+                const index = parseInt(e.currentTarget.dataset.index, 10);
 		        
 		        // ✅ INDEX ≥ 2: PRESERVED EXACTLY FROM YOUR ORIGINAL CODE
 		        if (index >= 2) {

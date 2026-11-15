@@ -1437,79 +1437,55 @@ function afterWelcomePageLoad() {
 }
 
 function afterauthscreenload(reauth) {
-	//alert('here ');
-	imagecounter = 0;
-	
-	if (reauth == false)
-		loadPageScripts('app');
-	else
-		loadPageScripts('re-auth-overlay');
-	
-	//alert('script evalled ');
-	authimagecontainerdivelem = document.querySelector('.auth-image-main-container');
-	authimagecontainerdivelem.style.display='table-cell'; 
-	authimagecontainerdivelem.style.verticalAlign='middle'; 
-	authimagecontainerdivelem.style.textAlign = 'center';	
-	
-	//authimagecontainerdivelem.addEventListener('click', handleauthimgclickevent , false);
-	//imgs = authimagecontainerdivelem.querySelectorAll('.auth-image-invisible');
-	
-	//alert('click handler added ');
-	//imgs = authimagecontainerdivelem.querySelectorAll('[id^="img"]');
-	imgs = document.querySelectorAll("img");
+    imagecounter = 0;
+    collageimagesloaded = 0;
 
-	//console.log('images ' + imgs.length);
-	if (imgs  != null && imgs.length > 0) {
-		
-		for (var n = 0; n < imgs.length; n++) {
-			imgs[n].addEventListener('error', function() { 
-				//console.log('images : ' + imgs.length + ' reauth ' + reauth);
-				//	gradientBackground(); 
-				
-				showImageLoadErrorDialog();
-				
-				//console.log('after calling displayfirstimageoncanvas ' );
-				}, false);
-		}
-		
-		
-			for (var n = 0; n < imgs.length; n++) {
-				imgs[n].addEventListener('load', function() { 
-					//console.log('images : ' + imgs.length + ' reauth ' + reauth + ' idx ' + n + ' collageimagesloaded ' + collageimagesloaded);
-					//	gradientBackground(); 
-					
-					collageimagesloaded++;
-					
-					if ( collageimagesloaded == imgs.length ) {
-						//alert('all collage images loaded');
-						if (appcalltimeoutid != null) {
-							clearTimeout(appcalltimeoutid);
-						}
-						appcalltimeoutid = null;
-						removepageloadingdiv();
-						if (imgs.length > 8) {
-							displayFirstImage(); // this is actually displaying collage
-						} else {
-							displayfirstimageoncanvas();
-						}
-					} 
-					//console.log('after calling displayfirstimageoncanvas ' );
-					}, false);
-			}
-		
-		
-			/*imgs[0].addEventListener('load', function() { 
-										//console.log('images : ' + imgs.length + ' reauth ' + reauth);
-										//	gradientBackground(); 
-										
-										displayfirstimageoncanvas();
-										
-										//console.log('after calling displayfirstimageoncanvas ' );
-										}, false);*/
-		
-		
-		//alert('img load handler added ');
-	}
+    if (reauth == false)
+        loadPageScripts('app');
+    else
+        loadPageScripts('re-auth-overlay');
+
+    authimagecontainerdivelem = document.querySelector('.auth-image-main-container');
+    authimagecontainerdivelem.style.display = 'table-cell';
+    authimagecontainerdivelem.style.verticalAlign = 'middle';
+    authimagecontainerdivelem.style.textAlign = 'center';
+
+    imgs = document.querySelectorAll("img");
+
+    if (imgs != null && imgs.length > 0) {
+
+        // Counts each image once, whether it loads now or had already loaded
+        var onImgLoaded = function () {
+            if (this._authCounted) return;
+            this._authCounted = true;
+            collageimagesloaded++;
+
+            if (collageimagesloaded == imgs.length) {
+                if (appcalltimeoutid != null) clearTimeout(appcalltimeoutid);
+                appcalltimeoutid = null;
+                removepageloadingdiv();
+                if (imgs.length > 8) {
+                    displayFirstImage(); // this is actually displaying collage
+                } else {
+                    displayfirstimageoncanvas();
+                }
+            }
+        };
+
+        for (var n = 0; n < imgs.length; n++) {
+            var img = imgs[n];
+            img._authCounted = false;
+
+            if (img.complete && img.naturalWidth > 0) {
+                onImgLoaded.call(img);            // already loaded (cache): count it now
+            } else if (img.complete) {
+                showImageLoadErrorDialog();       // already failed: its 'error' event has passed
+            } else {
+                img.addEventListener('load', onImgLoaded, { once: true });
+                img.addEventListener('error', function () { showImageLoadErrorDialog(); }, { once: true });
+            }
+        }
+    }
 }
 
 
