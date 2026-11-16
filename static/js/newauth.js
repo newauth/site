@@ -885,119 +885,115 @@ function showAuthFailureDialog() {
 }
 
 
-function showAppTimeoutDialog() {
-	//alert('showing auth failure');
-	if (appcalltimeoutid != null) clearTimeout(appcalltimeoutid);
-	appcalltimeoutid = null;
-	var loaddiv = document.getElementById("app-timeout-notify-dialog");
-	
-	//alert('about to show failure dialog');
-	if (loaddiv == null) {
-		//alert('creating failure div');
-		
-		loaddiv  = document.createElement("div");
-		loaddiv.setAttribute("id", "app-timeout-notify-dialog");
-		
-		document.body.appendChild(loaddiv);
-		var cntnr = document.createElement("div");
-		cntnr.classList.add('container');
-		cntnr.classList.add('v-center');
-			
-		var rowdiv = document.createElement("div");
-		rowdiv.classList.add('row');
-		
-		
-		var coldiv = document.createElement("div");
-		coldiv.classList.add('col-md-8'); 
-		coldiv.classList.add('col-md-offset-2');
-		
-		//coldiv.classList.add('center-block');
-		
-		 let closeanchor = document.createElement('span');
-		    closeanchor.innerHTML = '&times;';
-		    closeanchor.style.float='right';
-		    closeanchor.style.padding= '2px 7px';
-		    closeanchor.style.fontSize= '3em';
-		    closeanchor.style.top= '0px';
-		    closeanchor.style.display = 'inline-block';
-		    closeanchor.style.color = '#a2a2a2';
-		    closeanchor.style.cursor = 'default';
-		    closeanchor.addEventListener('mouseover', function(e) {
-		    	e.target.style.color = '#d3d3d3';
-		    });
-		    closeanchor.addEventListener('mouseout', function(e) {
-		    	e.target.style.color = '#a2a2a2';
-		    });
-		    
-		    closeanchor.addEventListener('click', function() {
-		    	$('#createuser-flake-overlay').fadeOut(500);
-		    	removediv(document.getElementById('app-timeout-notify-dialog'));
-		    	
-		    	hideloadingicon();
-		    	//alert('removed overlay');
-		    	//loadWelcome();
-		    	//fadeoutelement('app');
-		    });
-		    coldiv.appendChild(closeanchor);
-		
-		var panl = document.createElement("div");
-		panl.classList.add('panel'); 
-		panl.classList.add('panel-default');
-		
-		 var p = document.createElement('h3');
-		// p.classList.add('lead');
-		 
-		p.appendChild(document.createTextNode("Request did not complete in time"));
-		 p.style.color = "#737373"; 
-		 p.style.fontWeight = "150"; 
-		
-		 panl.appendChild(p);
-		 
-		 var pdh = document.createElement('p');
-		 pdh.classList.add('lead');
-		 pdh.setAttribute("id", "createuser-flake-text-header");
-		 
-		 pdh.appendChild(document.createTextNode("Please try again."));
-		 pdh.style.color = "#737373";
-		 pdh.style.fontWeight = "50";
-		
-		 panl.appendChild(pdh);
-		 
-		 
-		 var sendbutton = document.createElement("input");
-			sendbutton.setAttribute("id", "cde-send-button");
-			sendbutton.classList.add('btn');
-			sendbutton.classList.add('btn-primary');
-			sendbutton.classList.add('btn-sm');
-			//sendbutton.classList.add('pull-right');
-			
-			sendbutton.type = "button";
-			sendbutton.value = "Try Again";
-			
-			sendbutton.addEventListener('click', function() {
-				//alert('button clicked');
-								$('#app-timeout-notify-dialog').hide();
-								removediv(loaddiv);
-								loadWelcome();
-								}, false);				
-							
-			panl.appendChild(sendbutton);
-			panl.appendChild(document.createElement("p"));
-		 coldiv.appendChild(panl);
-		 rowdiv.appendChild(coldiv);
-		 cntnr.appendChild(rowdiv);
-		 
-		 loaddiv.appendChild(cntnr);
-	  }
-	
-	settimeoutid = setTimeout(function(){ 
-		//flakeoverlay.style.display = "block";
-		//alert('about to fadein failure div');
-		//document.getElementById("app-notify-dialog").style.display = 'block';
-		$('#app-timeout-notify-dialog').fadeIn('fast');
-		//afterauthscreenload(false);   /// it does not work... load event handler gets called
-	}, 100);
+var APP_SLOW_NOTICE_MS = 6000;   // show "Still loading…"
+var APP_TIMEOUT_MS     = 20000;  // show the dialog
 
+// Start (or restart) the two-stage timer. Use this wherever you set appcalltimeoutid today.
+function startAppCallTimer() {
+    if (appcalltimeoutid != null) clearTimeout(appcalltimeoutid);
+    hideAppSlowNotice();
+    appcalltimeoutid = setTimeout(function () {
+        appcalltimeoutid = setTimeout(showAppTimeoutDialog, APP_TIMEOUT_MS - APP_SLOW_NOTICE_MS);
+        showAppSlowNotice(appcalltimeoutid);
+    }, APP_SLOW_NOTICE_MS);
+}
+
+function _fadeIn(el)  { document.body.appendChild(el); void el.offsetWidth; el.classList.add('is-open'); }
+function _fadeOut(el) {
+    if (!el) return;
+    el.classList.remove('is-open');
+    var done = function () { if (el.parentNode) el.parentNode.removeChild(el); };
+    el.addEventListener('transitionend', done, { once: true });
+    setTimeout(done, 400);
+}
+
+// The pill removes itself as soon as the call it is watching settles
+// (any code that clears appcalltimeoutid and sets it to null).
+function showAppSlowNotice(watchId) {
+    if (document.getElementById('app-slow-notice')) return;
+    var n = document.createElement('div');
+    n.id = 'app-slow-notice';
+    n.setAttribute('role', 'status');
+    var spin = document.createElement('span'); spin.className = 'asn-spin';
+    var txt  = document.createElement('span'); txt.textContent = 'Still loading\u2026';
+    n.appendChild(spin); n.appendChild(txt);
+    _fadeIn(n);
+    n._watch = setInterval(function () {
+        if (appcalltimeoutid !== watchId) hideAppSlowNotice();
+    }, 400);
+}
+
+function hideAppSlowNotice() {
+    var n = document.getElementById('app-slow-notice');
+    if (!n) return;
+    clearInterval(n._watch);
+    n.removeAttribute('id');           // so a new pill can be created while this one fades
+    _fadeOut(n);
+}
+
+function showAppTimeoutDialog() {
+    if (appcalltimeoutid != null) clearTimeout(appcalltimeoutid);
+    appcalltimeoutid = null;
+    hideAppSlowNotice();
+    if (document.getElementById('app-timeout-notify-dialog')) return;
+
+    var wrap = document.createElement('div');
+    wrap.id = 'app-timeout-notify-dialog';
+    wrap.setAttribute('role', 'alertdialog');
+    wrap.setAttribute('aria-modal', 'true');
+    wrap.setAttribute('aria-labelledby', 'atd-title');
+
+    var card = document.createElement('div'); card.className = 'atd-card';
+
+    var close = document.createElement('button');
+    close.type = 'button'; close.className = 'atd-close';
+    close.setAttribute('aria-label', 'Close'); close.innerHTML = '&times;';
+    close.addEventListener('click', function () {
+        hideAppTimeoutDialog();
+        $('#createuser-flake-overlay').fadeOut(500);
+        hideloadingicon();
+    });
+
+    var dot   = document.createElement('div'); dot.className = 'atd-dot';
+    var title = document.createElement('h3');  title.className = 'atd-title'; title.id = 'atd-title';
+    title.textContent = 'This is taking longer than usual';
+    var text  = document.createElement('p');   text.className = 'atd-text';
+    text.textContent = 'Your connection may be slow. You can keep waiting or try again.';
+
+    var actions = document.createElement('div'); actions.className = 'atd-actions';
+    var wait = document.createElement('button');
+    wait.type = 'button'; wait.className = 'atd-btn is-quiet'; wait.textContent = 'Keep waiting';
+    wait.addEventListener('click', function () {
+        hideAppTimeoutDialog();
+        startAppCallTimer();             // asks again later if it still hasn't arrived
+    });
+    var retry = document.createElement('button');
+    retry.type = 'button'; retry.className = 'atd-btn'; retry.textContent = 'Try again';
+    retry.addEventListener('click', function () {
+        hideAppTimeoutDialog();
+        loadWelcome();
+    });
+    actions.appendChild(wait); actions.appendChild(retry);
+
+    card.appendChild(close); card.appendChild(dot); card.appendChild(title);
+    card.appendChild(text);  card.appendChild(actions);
+    wrap.appendChild(card);
+
+    wrap._onKey = function (e) { if (e.key === 'Escape') close.click(); };
+    document.addEventListener('keydown', wrap._onKey);
+
+    _fadeIn(wrap);
+    retry.focus();
+}
+
+// Call when the thing being waited for arrives (also safe to call any time).
+function hideAppTimeoutDialog() {
+    hideAppSlowNotice();
+    var d = document.getElementById('app-timeout-notify-dialog');
+    if (!d) return;
+    document.removeEventListener('keydown', d._onKey);
+    d.removeAttribute('id');
+    _fadeOut(d);
 }
 
 function showImageLoadErrorDialog() {
@@ -2261,7 +2257,7 @@ function displayloadingicon() {
 		displayicondiv.style.opacity = '1';
 		
 		if (appcalltimeoutid == null)
-			appcalltimeoutid = setTimeout(announceapptimeouterror, apptimeoutduration);
+			startAppCallTimer();
 		
 		console.log('setting  appcalltimeoutid in displayloadingicon '+ appcalltimeoutid);
 	}

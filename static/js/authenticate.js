@@ -89,7 +89,7 @@ function displayAttemptIndicator( j) {
 		displayicondiv.style.display='inline-block'; 
 		//console.log('displaying authenticating message');
 		
-		appcalltimeoutid = setTimeout(announceapptimeouterror, 10000);
+		startAppCallTimer();
 	}
 	
 	
