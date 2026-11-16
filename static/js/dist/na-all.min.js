@@ -691,8 +691,8 @@ function submitFormAjax(url, formname)
                             hideloadingicon();
                             showAuthFailureDialog();
                             settimeoutid = setTimeout(function(){
-                                clearAuthFailureDialog();
-                            }, 1000);
+                                hideAuthFailureDialog();
+                            }, 2500);
                             if (window.NewauthWebAuthn) {
                                 NewauthWebAuthn.captureRegOptionsFromDom();
                             }
@@ -810,78 +810,56 @@ function submitFormAjax(url, formname)
 }
 
 function showAuthFailureDialog() {
-	//alert('showing auth failure');
-	hideAuthImage();
-	var loaddiv = document.getElementById("app-notify-dialog");
-	
-	//alert('about to show failure dialog');
-	if (loaddiv == null) {
-		//alert('creating failure div');
-		
-		loaddiv  = document.createElement("div");
-		loaddiv.setAttribute("id", "app-notify-dialog");
-		
-		document.body.appendChild(loaddiv);
-		var cntnr = document.createElement("div");
-		cntnr.classList.add('container');
-		cntnr.classList.add('v-center');
-			
-		var rowdiv = document.createElement("div");
-		rowdiv.classList.add('row');
-		
-		
-		var coldiv = document.createElement("div");
-		coldiv.classList.add('col-md-8'); 
-		coldiv.classList.add('col-md-offset-2');
-		
-		//coldiv.classList.add('center-block');
-		
-		var panl = document.createElement("div");
-		panl.classList.add('panel'); 
-		panl.classList.add('panel-default');
-		
-		 var p = document.createElement('h3');
-		// p.classList.add('lead');
-		 
-		p.appendChild(document.createTextNode("Could not authenticate"));
-		 p.style.color = "#737373"; 
-		 
-		 if (window.innerWidth < 600)
-			 p.style.fontWeight = "140"; 
-		 else
-			 p.style.fontWeight = "400"; 
-		
-		 panl.appendChild(p);
-		 
-		 var pdh = document.createElement('p');
-		 pdh.classList.add('lead');
-		 pdh.setAttribute("id", "createuser-flake-text-header");
-		 
-		 pdh.appendChild(document.createTextNode("Please try again."));
-		 pdh.style.color = "#737373";
-		 
-		 if (window.innerWidth < 600)
-			 pdh.style.fontWeight = "60"; 
-		 else
-			 pdh.style.fontWeight = "150"; 
+    hideAuthImage();
+    var wrap = document.getElementById('app-notify-dialog');
 
-		 panl.appendChild(pdh);
-		
-		 coldiv.appendChild(panl);
-		 rowdiv.appendChild(coldiv);
-		 cntnr.appendChild(rowdiv);
-		 
-		 loaddiv.appendChild(cntnr);
-	  }
-	
-	settimeoutid = setTimeout(function(){ 
-		//flakeoverlay.style.display = "block";
-		//alert('about to fadein failure div');
-		//document.getElementById("app-notify-dialog").style.display = 'block';
-		$('#app-notify-dialog').fadeIn('fast');
-		//afterauthscreenload(false);   /// it does not work... load event handler gets called
-	}, 100);
+    if (wrap == null) {
+        wrap = document.createElement('div');
+        wrap.id = 'app-notify-dialog';
+        wrap.className = 'atd-wrap';
+        wrap.setAttribute('role', 'alertdialog');
+        wrap.setAttribute('aria-modal', 'true');
+        wrap.setAttribute('aria-labelledby', 'and-title');
 
+        var card  = document.createElement('div'); card.className = 'atd-card';
+        var dot   = document.createElement('div'); dot.className = 'atd-dot is-error';
+        var title = document.createElement('h3');  title.className = 'atd-title'; title.id = 'and-title';
+        title.textContent = 'Could not sign you in';
+        var text  = document.createElement('p');   text.className = 'atd-text';
+        text.textContent = 'Those clicks didn\u2019t match. Please try again.';
+
+        var actions = document.createElement('div'); actions.className = 'atd-actions';
+        var retry = document.createElement('button');
+        retry.type = 'button'; retry.className = 'atd-btn'; retry.textContent = 'Try again';
+        retry.addEventListener('click', function () {
+            clearTimeout(settimeoutid);
+            hideAuthFailureDialog();          // new images are already loading behind it
+        });
+        
+        wrap.addEventListener('click', function (e) {
+            if (e.target === wrap) { clearTimeout(settimeoutid); hideAuthFailureDialog(); }
+        });
+        actions.appendChild(retry);
+
+        card.appendChild(dot); card.appendChild(title); card.appendChild(text); card.appendChild(actions);
+        wrap.appendChild(card);
+        document.body.appendChild(wrap);
+    }
+
+    // kept: other code may cancel this via clearTimeout(settimeoutid)
+    settimeoutid = setTimeout(function () {
+        wrap.style.display = 'flex';             // beats any old stylesheet display:none
+        void wrap.offsetWidth;
+        wrap.classList.add('is-open');
+        var b = wrap.querySelector('.atd-btn');
+        if (b) b.focus();
+    }, 100);
+}
+
+function hideAuthFailureDialog() {
+    var d = document.getElementById('app-notify-dialog');
+    if (d) d.classList.remove('is-open');
+    setTimeout(function () { if (d && d.parentNode) d.parentNode.removeChild(d); }, 300);
 }
 
 
@@ -939,6 +917,7 @@ function showAppTimeoutDialog() {
 
     var wrap = document.createElement('div');
     wrap.id = 'app-timeout-notify-dialog';
+    wrap.className = 'atd-wrap';
     wrap.setAttribute('role', 'alertdialog');
     wrap.setAttribute('aria-modal', 'true');
     wrap.setAttribute('aria-labelledby', 'atd-title');
