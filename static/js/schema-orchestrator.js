@@ -7951,6 +7951,19 @@ class SchemaOrchestrator {
 			        }
 			    };
 			    bar.appendChild(pollCtrlBtn);
+                
+                if (window.NAEmbed && window.NAEmbed.surface === 'panel' && !isPollClosed) {
+                    const stageBtn = document.createElement('button');
+                    this._setCtxLabel(stageBtn, '📺 Share to stage');
+                    stageBtn.classList.add('ctx-btn');
+                    stageBtn.dataset.tone = 'info';
+                    stageBtn.onclick = () => {
+                        const pollPath = this.currentPath[0]?.displayID + '/' + this.currentPath[1]?.displayID;
+                        window.NAEmbed.shareToStage(pollPath, pollItem?.name);
+                    };
+                    bar.appendChild(stageBtn);
+                }
+
 				
 				// ── Reset poll button ─────────────────────────────────────────────────────────
 				const resetBtn = document.createElement('button');
@@ -7981,12 +7994,19 @@ class SchemaOrchestrator {
 				        const creatorDisplayID = this.currentPath[0]?.displayID;
 				        const pollDisplayID    = this.currentPath[1]?.displayID;
 				        const pollPath = `apps/poll/${creatorDisplayID}/${pollDisplayID}`;
+                        
+                        const rootCrumb = this.currentPath[0] || {};
+                         let rawTenantId = this.isRealUuid(rootCrumb.id || '') ? rootCrumb.id : null;
+                         if (!rawTenantId) {
+                             const pu = localStorage.getItem('poll_user_id');
+                             if (pu && this.isRealUuid(pu) && this.db.hashUUID(pu) === rootCrumb.displayID) rawTenantId = pu;
+                         }
 
 				        // ✅ Single server call handles everything
 				        const res = await fetch(`/newauth/api/resetpoll/poll`, {
 				            method: 'POST',
 				            headers: { 'Content-Type': 'application/json' },
-				            body: JSON.stringify({ pollPath })
+                            body: JSON.stringify({ pollPath, rawTenantId: rawTenantId || undefined })
 				        });
 				        
 				        if (!res.ok) throw new Error('Reset failed');
@@ -14639,15 +14659,16 @@ class SchemaOrchestrator {
 	            // visibilityState covers tab visibility + browser minimize
 	            // isWindowFocused covers OS-level app switch (browser covered by other apps)
 	            const isPageVisible = document.visibilityState === 'visible';
-	            const shouldPoll = (
-	                this.pollingSessionToken === newSessionToken && 
-	                this.isPollingActive && 
-	                isPageVisible && 
-	                this.isWindowFocused
-	            );
-	            
-	            if (shouldPoll) {
-	                this.versionPollTimeout = setTimeout(pollForUpdates, 8000);
+                const inMeeting = !!window.NA_EMBED;
+                const shouldPoll = (
+                    this.pollingSessionToken === newSessionToken &&
+                    this.isPollingActive &&
+                    isPageVisible &&
+                    (this.isWindowFocused || inMeeting)
+                );
+
+                if (shouldPoll) {
+                    this.versionPollTimeout = setTimeout(pollForUpdates, inMeeting ? 2000 : 8000);
 	            } else {
 	                // Log why we're pausing (debugging)
 	                if (!isPageVisible) console.log('[VersionPoll] ⏸️ Paused: page not visible (visibilityState=', document.visibilityState, ')');
