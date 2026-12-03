@@ -463,11 +463,12 @@
     }
     bridge().catch(e => console.warn('[embed] meeting SDK unavailable', e));
 
+    // group: 'once' = pay as you go, 'plan' = subscription. tag: a short label on the card.
     const OFFERS = [
-        { id: 'POLL-SINGLE',   name: 'This poll',     price: '$1.99',  note: 'One poll, unlimited votes' },
-        { id: 'POLL-PASS-24H', name: 'Meeting pass',  price: '$2.99',  note: 'Unlimited polls for 24 hours' },
-        { id: 'POLL-MONTHLY',  name: 'Monthly',       price: '$9.99',  note: 'Up to 50 polls a month' },
-        { id: 'POLL-YEARLY',   name: 'Yearly',        price: '$79.99', note: 'Up to 1,000 polls a year' }
+        { id: 'POLL-SINGLE',   group: 'once', name: 'This poll',    price: '$1.99',  per: '',      note: 'One poll, unlimited votes' },
+        { id: 'POLL-PASS-24H', group: 'once', name: 'Meeting pass', price: '$2.99',  per: '',      note: 'Unlimited polls for 24 hours', tag: 'Best for today' },
+        { id: 'POLL-MONTHLY',  group: 'plan', name: 'Monthly',      price: '$9.99',  per: '/mo',   note: 'Up to 50 polls a month' },
+        { id: 'POLL-YEARLY',   group: 'plan', name: 'Yearly',       price: '$79.99', per: '/yr',   note: 'Up to 1,000 polls a year', tag: 'Save 33%' }
     ];
 
     // ── Small overlay for billing messages (text only: nothing from the network goes in as HTML) ──
@@ -515,21 +516,51 @@
 
     // ── Billing ─────────────────────────────────────────────────────────────
 
+    function offerCard(o, onPick) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'na-offer' + (o.tag ? ' has-tag' : '');
+        if (o.tag) {
+            const t = document.createElement('span'); t.className = 'na-offer-tag'; t.textContent = o.tag;
+            b.appendChild(t);
+        }
+        const n = document.createElement('span'); n.className = 'na-offer-name'; n.textContent = o.name;
+        const pr = document.createElement('span'); pr.className = 'na-offer-price'; pr.textContent = o.price;
+        if (o.per) { const per = document.createElement('small'); per.textContent = o.per; pr.appendChild(per); }
+        const note = document.createElement('span'); note.className = 'na-offer-note'; note.textContent = o.note;
+        b.append(n, pr, note);
+        b.setAttribute('aria-label', o.name + ', ' + o.price + (o.per ? ' per ' + (o.per === '/mo' ? 'month' : 'year') : '') + '. ' + o.note);
+        b.onclick = () => onPick(o, b);
+        return b;
+    }
+
     function offerPayment(pollPath, pollName) {
         const card = openOverlay('Your free trial polls are used',
             'Pick how to pay. Payment opens in your browser; this updates by itself when it’s done.');
-        OFFERS.forEach(o => {
-            addButton(card, o.name + ' · ' + o.price + ' — ' + o.note, async () => {
-                try {
-                    const { url } = await api('POST', '/vn/billing/checkout', { offer: o.id });
-                    (await bridge()).openExternal(url);
-                    waitForPayment(pollPath, pollName);
-                } catch (e) {
-                    openOverlay('Payment isn’t available right now', e.message);
-                }
-            }, true);
+        card.classList.add('na-embed-card-wide');
+
+        let busy = false;
+        async function pick(o, btn) {
+            if (busy) return;
+            busy = true;
+            card.querySelectorAll('.na-offer').forEach(x => { x.disabled = true; });
+            btn.classList.add('is-loading');
+            try {
+                const { url } = await api('POST', '/vn/billing/checkout', { offer: o.id });
+                (await bridge()).openExternal(url);
+                waitForPayment(pollPath, pollName);
+            } catch (e) {
+                openOverlay('Payment isn’t available right now', e.message);
+            }
+        }
+
+        [['once', 'Pay as you go'], ['plan', 'Plans']].forEach(([group, label]) => {
+            const h = document.createElement('div'); h.className = 'na-offer-group'; h.textContent = label;
+            const grid = document.createElement('div'); grid.className = 'na-offer-grid';
+            OFFERS.filter(o => o.group === group).forEach(o => grid.appendChild(offerCard(o, pick)));
+            card.append(h, grid);
         });
-        addButton(card, 'Not now', closeOverlay, true);
+        addButton(card, 'Not now', closeOverlay, true).classList.add('na-embed-btn-center');
     }
 
     function waitForPayment(pollPath, pollName) {
@@ -612,9 +643,23 @@
         addButton(card, 'Done', closeOverlay, true);
     }
 
+    /** "Billing": Stripe's manage-billing page (change or cancel a plan, cards, invoices) in the browser. */
+    async function openBilling() {
+        try {
+            const { url } = await api('POST', '/vn/billing/portal', { product: 'poll' });
+            (await bridge()).openExternal(url);
+        } catch (e) {
+            // 404 = never bought anything; 401 = not signed in
+            openOverlay('Billing', /No billing/i.test(e.message)
+                ? 'You don’t have a plan yet. You’ll see payment options when your free polls are used.'
+                : e.message);
+        }
+    }
+
     window.NAEmbed = {
         platform: E.platform,
         surface: E.surface,
-        shareToStage
+        shareToStage,
+        openBilling
     };
 })();

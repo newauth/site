@@ -8034,6 +8034,15 @@ class SchemaOrchestrator {
 				};
 				bar.appendChild(resetBtn);
 			}
+            
+            if (window.NAEmbed && window.NAEmbed.surface === 'panel' && this.currentApp?.id === 'poll') {
+                   const billBtn = document.createElement('button');
+                   this._setCtxLabel(billBtn, '💳 Billing');
+                   billBtn.classList.add('ctx-btn');
+                   billBtn.onclick = () => window.NAEmbed.openBilling();
+                   bar.appendChild(billBtn);
+               }
+
 			
 			// ── Non-owner: Create your own poll ──────────────────────────────────────────
 			if (this.currentApp?.id === 'poll' && this.currentPath.length === 2 && !this.isDataOwner()) {
