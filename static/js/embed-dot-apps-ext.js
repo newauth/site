@@ -69,7 +69,23 @@
     }
 
     // ── Google Meet ───────────────────────────────────────────────────────
+
+    // Meet adds ?meet_sdk=… to the add-on's first URL, and its SDK reads it from the address bar.
+    // Our own page links drop it, so remember it and put it back (without reloading) on later pages.
+    function keepMeetSdkParam() {
+        try {
+            const url = new URL(global.location.href);
+            const v = url.searchParams.get('meet_sdk');
+            if (v) { sessionStorage.setItem('na_meet_sdk', v); return; }
+            const saved = sessionStorage.getItem('na_meet_sdk');
+            if (!saved) return;
+            url.searchParams.set('meet_sdk', saved);
+            global.history.replaceState(global.history.state, '', url.toString());
+        } catch (e) { /* storage blocked: the SDK reports the missing parameter itself */ }
+    }
+
     async function initMeet(opts) {
+        keepMeetSdkParam();
         await loadScript(MEET_SDK_URL);
         const session = await global.meet.addon.createAddonSession({
             cloudProjectNumber: String(opts.meetCloudProjectNumber)
