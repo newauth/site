@@ -9311,8 +9311,9 @@ class SchemaOrchestrator {
 	// Add this new method to handle all dot interactions
 	attachDotInteractionHandlers(dot, item, entityType) {
 	    const self = this;
-	    const isMobile = window.innerWidth <= 768;
-		
+        // Phones and tablets: no hover, finger input. A narrow window on a desktop
+        // (the Meet / Zoom side panel) still gets mouse handlers.
+        const isMobile = window.matchMedia('(hover: none) and (pointer: coarse)').matches;		
     
 	    // Desktop: Hover with 1 second delay
 	    if (!isMobile) {
@@ -9386,8 +9387,8 @@ class SchemaOrchestrator {
 					 if (window.CompositeEntityHelper?.isComposite(slot)) {
 					     const state = window.CompositeEntityHelper.getCompletionState(dot.itemData, slot);
 					     if (state !== 'complete') {
-					         __e__.preventDefault();
-					         __e__.stopPropagation();
+					         e.preventDefault();
+					         e.stopPropagation();
 					         this.openCompositeModal(slot, dot.itemData, () => { this.render(); }, null);
 					         return;
 					     }
