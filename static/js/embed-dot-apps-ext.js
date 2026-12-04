@@ -305,7 +305,10 @@
      * ID never appears in a URL (the orchestrator replaces the address with the short ID).
      */
     function spaceUrl() {
-        return '/.apps/' + encodeURIComponent(app) + '?embed=' + encodeURIComponent(cfg.platform) + '&surface=panel';
+        // Carry Meet's meet_sdk parameter straight across, as well as remembering it (keepMeetSdkParam).
+        const sdk = new URLSearchParams(window.location.search).get('meet_sdk');
+        return '/.apps/' + encodeURIComponent(app) + '?embed=' + encodeURIComponent(cfg.platform) + '&surface=panel'
+            + (sdk ? '&meet_sdk=' + encodeURIComponent(sdk) : '');
     }
 
     function stageUrl(pollPath) {
