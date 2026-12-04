@@ -9345,11 +9345,14 @@ class SchemaOrchestrator {
 			    document.addEventListener('mousemove', moveHandler);
 			};
 
-			dot.addEventListener('mouseenter', (__e__) => {
-			    if (hoverTimer) clearTimeout(hoverTimer);
+            // Longer in meetings: people aim slower in a small panel, and the stage is for voting.
+            const hoverDelay = window.NA_EMBED ? 1200 : 1000;
 
-			    hoverTimer = setTimeout(() => {
-                    
+            dot.addEventListener('mouseenter', (__e__) => {
+                if (hoverTimer) clearTimeout(hoverTimer);
+                if (window.NA_EMBED?.surface === 'stage') return;   // stage: dots are for voting, no cards
+                hoverTimer = setTimeout(() => {
+                   
                     if (self.currentApp?.id === 'conf' && entityType === 'participant') {
                         // DotConf: never transform participant dots into the generic
                         // card during a call — that UI doesn't make sense mid-conference.
@@ -9366,7 +9369,7 @@ class SchemaOrchestrator {
 			            transformTime = Date.now(); 
 						startCardWatchdog();
 			        }
-			    }, 600);
+			    }, hoverDelay);
 			});
 
 			dot.addEventListener('pointerleave', (__e__) => {
