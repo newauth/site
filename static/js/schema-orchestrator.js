@@ -14704,6 +14704,7 @@ class SchemaOrchestrator {
 	    
 	    // ✅ WINDOW FOCUS HANDLER (covers OS-level app switch - CRITICAL FIX)
 	    this.handleWindowBlur = () => {
+            if (window.NA_EMBED) return;   // in a meeting the frame is rarely focused: keep polling
 	        this.isWindowFocused = false;
 	        if (this.versionPollTimeout) {
 	            clearTimeout(this.versionPollTimeout);
