@@ -4487,6 +4487,24 @@ class SchemaOrchestrator {
 		        console.error('❌ Mobile dropdown not found');
 		        return false;
 		    }
+            
+            if (window.NA_EMBED?.surface === 'panel') {
+                dropdown.innerHTML = '';
+                (window.app?._embedMenu || []).forEach(it => {
+                    const b = document.createElement('button');
+                    b.className = 'mobile-dropdown-item' + (it.tone === 'danger' ? ' is-danger' : '');
+                    const icon = document.createElement('span');
+                    icon.textContent = it.icon;
+                    b.append(icon, ' ' + it.label);
+                    b.onclick = (e) => {
+                        e.stopPropagation();
+                        dropdown.classList.remove('show');
+                        it.run();
+                    };
+                    dropdown.appendChild(b);
+                });
+                return true;
+            }
 		    
 		    const appBtn = document.getElementById('app-selector-btn');
 		    const schemaBtn = document.getElementById('schema-btn');
@@ -4537,6 +4555,8 @@ class SchemaOrchestrator {
 		    console.log('✅ Mobile dropdown updated successfully');
 		    return true;
 		}
+        
+        window.updateMobileDropdown = updateMobileDropdown;
 
 		// ===== MAIN REORGANIZATION FUNCTION (Orchestrator) =====
 		function reorganizeHeaderButtons() {
@@ -7666,6 +7686,15 @@ class SchemaOrchestrator {
 			var self = this; 
 			console.log('[renderContextBar] received contextMessage:', visualScores?.contextMessage, 'flipped:', this._contextBarFlipped);
 		    document.getElementById('context-bar')?.remove();
+            
+            const inPanel = window.NA_EMBED?.surface === 'panel';
+             const onStage = window.NA_EMBED?.surface === 'stage';
+             this._embedMenu = [];
+             // In the meeting panel an owner action goes into the ☰ menu; elsewhere into the toolbar.
+             const placeAction = (btn, icon, label, tone) => {
+                 if (inPanel) this._embedMenu.push({ icon, label, tone, run: () => btn.onclick() });
+                 else bar.appendChild(btn);
+             };
 
 		    const breadcrumb = document.getElementById('breadcrumb');
 		    if (!breadcrumb) return;
@@ -7903,7 +7932,7 @@ class SchemaOrchestrator {
 			}
 			
 			// ── Poll owner controls ───────────────────────────────────────────────────────
-			if (this.currentApp?.id === 'poll' && this.currentPath.length === 2 && this.isDataOwner()) {
+			if (this.currentApp?.id === 'poll' && this.currentPath.length === 2 && this.isDataOwner() && !onStage) {
 				const pollItem = this.data?.items?.find(i => i.entityType === 'poll')
 				    || this.data?.items?.[0]?.polls?.find(p => p.displayID === this.currentPath[1]?.displayID)
 				    || this.data?.items?.[0]?.polls?.[0];
@@ -7950,7 +7979,7 @@ class SchemaOrchestrator {
 			            this.showNotification('❌ Failed to update poll status.', 'error');
 			        }
 			    };
-			    bar.appendChild(pollCtrlBtn);
+			    placeAction(pollCtrlBtn, isPollClosed ? '▶️' : '⏹️', isPollClosed ? 'Reopen poll' : 'Close poll', isPollClosed ? 'ok' : 'danger');
                 
                 if (window.NAEmbed && window.NAEmbed.surface === 'panel' && !isPollClosed) {
                     const stageBtn = document.createElement('button');
@@ -7962,6 +7991,11 @@ class SchemaOrchestrator {
                         window.NAEmbed.shareToStage(pollPath, pollItem?.name);
                     };
                     bar.appendChild(stageBtn);
+                }
+                
+                if (inPanel) {
+                    const pollPath = this.currentPath[0]?.displayID + '/' + this.currentPath[1]?.displayID;
+                    this._embedMenu.push({ icon: '🔗', label: 'Copy poll link', run: () => window.NAEmbed?.showLink(pollPath) });
                 }
 
 				
@@ -8032,16 +8066,13 @@ class SchemaOrchestrator {
 				        this.showNotification('❌ Failed to reset poll.', 'error');
 				    }
 				};
-				bar.appendChild(resetBtn);
+				placeAction(resetBtn, '🧹', 'Reset votes', 'danger');
 			}
             
-            if (window.NAEmbed && window.NAEmbed.surface === 'panel' && this.currentApp?.id === 'poll') {
-                   const billBtn = document.createElement('button');
-                   this._setCtxLabel(billBtn, '💳 Billing');
-                   billBtn.classList.add('ctx-btn');
-                   billBtn.onclick = () => window.NAEmbed.openBilling();
-                   bar.appendChild(billBtn);
-               }
+            if (inPanel && this.currentApp?.id === 'poll') {
+                this._embedMenu.push({ icon: '💳', label: 'Billing', run: () => window.NAEmbed?.openBilling() });
+            }
+            if (inPanel) window.updateMobileDropdown?.();   // rebuild the ☰ menu for this page
 
 			
 			// ── Non-owner: Create your own poll ──────────────────────────────────────────

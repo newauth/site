@@ -630,7 +630,7 @@
             } else {
                 await b.shareToStage({ stageUrl: stageUrl(pollPath), data: { pollPath, pollName: pollName || '' } });
             }
-            showShareLink(pollPath);
+            showShareLink(pollPath, true);
         } catch (e) {
             console.warn('[embed] share to stage failed', e);
             openOverlay('Couldn’t share to the stage', 'Make sure you’re in a meeting, then try again.');
@@ -638,10 +638,12 @@
     }
 
     /** After sharing: the poll's plain link, for anyone who can't open the app (phones, blocked add-ons). */
-    function showShareLink(pollPath) {
+    /** The poll's link with Copy link. onStage: just shared to stage (changes the heading). */
+    function showShareLink(pollPath, onStage) {
         const link = location.origin + '/.apps/' + encodeURIComponent(E.app || 'poll') + '/' + pollPath.split('/').map(encodeURIComponent).join('/');
-        const card = openOverlay('Your poll is on the stage',
-            'Anyone who can’t open the app can vote with this link. Paste it into the meeting chat.');
+        const card = openOverlay(onStage ? 'Your poll is on the stage' : 'Poll link',
+            onStage ? 'Anyone who can’t open the app can vote with this link. Paste it into the meeting chat.'
+                    : 'Paste it into the meeting chat: anyone can vote with it, no app needed.');
         const field = document.createElement('input');
         field.type = 'text';
         field.readOnly = true;
@@ -679,6 +681,7 @@
         platform: E.platform,
         surface: E.surface,
         shareToStage,
-        openBilling
+        openBilling,
+        showLink: pollPath => showShareLink(pollPath, false)
     };
 })();
