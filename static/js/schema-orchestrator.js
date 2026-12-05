@@ -2492,82 +2492,79 @@ class SchemaOrchestrator {
 
 
 		
-		showCreateTenantOption() {
-		    console.log('showCreateTenantOption called!');			
-		    
-		    const container = document.getElementById('canvas-area');
-		    if (container) {
-		        const appName = this.currentApp?.name || 'the app';
-				const entity = this.currentApp?.hierarchy[0] || '';
-				
-                const btnLabel = this.currentApp?.createSpaceLabel
-                    || (this.currentApp?.id === 'poll' ? 'Set up my poll space'
-                      : this.currentApp?.id === 'conf' ? 'Create my workspace'
-                      : 'Create guest account');
+       showCreateTenantOption() {
+               console.log('showCreateTenantOption called!');
 
-		        
-		        container.innerHTML = `
-		            <div style="
-		                position: absolute;
-		                top: 50%;
-		                left: 50%;
-		                transform: translate(-50%, -50%);
-		                text-align: left;
-		                padding: 30px;
-		                background: white;
-		                border-radius: 12px;
-		                box-shadow: 0 4px 12px rgba(0,0,0,0.1);
-		                max-width: 400px;
-		                width: 90%;
-		                z-index: 1000;
-		            ">
-		                <p style="margin: 0 0 20px 0; color: #333; font-size: 24px;">
-		                   <strong> Welcome to .apps <br>${appName} </strong>
-		                </p>
-		                
-		                <p style="margin: 0 0 16px 0; color: #666; font-size: 16px;">
-		                    You do not have a .apps ${appName} account.
-		                </p>
-		                
-		                <p style="margin: 0 0 25px 0; color: #666; font-size: 14px;">
-		                    If you have a newauth account, you can access all your .apps (including ${appName}) by <a href="/newauth/login" style="color: #667eea; text-decoration: none;">
-					                Logging in
-					            </a>.
-		                </p>
-		                
-		                <p style="margin: 0 0 25px 0; color: #666; font-size: 14px; font-weight: 500;">
-		                    Click below to create a ${appName} account now:
-		                </p>
-		                
-		                <button 
-		                    onclick="window.app._onCreateTenantClick()" 
-		                    class="btn btn-primary"
-		                    style="
-		                        background: #667eea;
-		                        color: white;
-		                        border: none;
-		                        padding: 12px 24px;
-		                        border-radius: 6px;
-		                        font-size: 16px;
-		                        cursor: pointer;
-		                        transition: background 0.2s;
-		                        width: 100%;
-		                    "
-		                    onmouseover="this.style.background='#5a6fd8'"
-		                    onmouseout="this.style.background='#667eea'"
-		                >
-		                    ${btnLabel}
-		                </button>
-		            </div>
-		        `;
-		        console.log('Create tenant panel displayed');
-		    } else {
-		        console.error('Canvas area not found!');
-		    }
-	    
-		    // Also update the watermark separately
-		    this.updateWatermark();
-		}
+               const container = document.getElementById('canvas-area');
+               if (container) {
+                   const appName = this.currentApp?.name || 'the app';
+
+                   const btnLabel = this.currentApp?.createSpaceLabel
+                       || (this.currentApp?.id === 'poll' ? 'Set up my poll space'
+                         : this.currentApp?.id === 'conf' ? 'Create my workspace'
+                         : 'Start with your email');
+
+                   // Lead with the email-only option so the button isn't read as "create a newauth account";
+                   // logging in comes second, for people who already have one.
+                   container.innerHTML = `
+                       <div style="
+                           position: absolute;
+                           top: 50%;
+                           left: 50%;
+                           transform: translate(-50%, -50%);
+                           text-align: left;
+                           padding: 30px;
+                           background: white;
+                           border-radius: 12px;
+                           box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+                           max-width: 400px;
+                           width: 90%;
+                           z-index: 1000;
+                       ">
+                           <p style="margin: 0 0 16px 0; color: #333; font-size: 24px; line-height: 1.25;">
+                               <strong>Welcome to .apps <br>${appName}</strong>
+                           </p>
+
+                           <p style="margin: 0 0 24px 0; color: #555; font-size: 16px; line-height: 1.5;">
+                               Start a ${appName} workspace with just your email.
+                               No newauth account or password needed.
+                           </p>
+
+                           <button
+                               onclick="window.app._onCreateTenantClick()"
+                               class="btn btn-primary"
+                               style="
+                                   background: #667eea;
+                                   color: white;
+                                   border: none;
+                                   padding: 12px 24px;
+                                   border-radius: 6px;
+                                   font-size: 16px;
+                                   cursor: pointer;
+                                   transition: background 0.2s;
+                                   width: 100%;
+                               "
+                               onmouseover="this.style.background='#5a6fd8'"
+                               onmouseout="this.style.background='#667eea'"
+                           >
+                               ${btnLabel}
+                           </button>
+
+                           <p style="margin: 20px 0 0 0; color: #777; font-size: 13px; line-height: 1.5;">
+                               Already have a newauth account?
+                               <a href="/newauth/login" style="color: #667eea; text-decoration: none; font-weight: 600;">Log in</a>
+                               to see all your .apps, including ${appName}, in one place.
+                           </p>
+                       </div>
+                   `;
+                   console.log('Create tenant panel displayed');
+               } else {
+                   console.error('Canvas area not found!');
+               }
+
+               // Also update the watermark separately
+               this.updateWatermark();
+           }
 		
 		getShortName(item, entityType) {
 		    if (!item || !entityType) {
