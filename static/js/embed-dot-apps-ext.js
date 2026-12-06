@@ -352,20 +352,13 @@
 
     async function signIn(payload) {
         status('Signing you in…');
-        const r = await postJson(api('signin'), payload);
+        // newSpaceId: the raw ID for a first-time host's space, made here (like the site's "Create poll")
+        // and kept in this browser. The server uses it only if this email has no space yet.
+        const r = await postJson(api('signin'), Object.assign({ newSpaceId: crypto.randomUUID() }, payload));
         if (!r.ok) throw new Error(r.data.error || 'Sign-in failed. Please try again.');
         const email = r.data.email;
-        let spaces = Array.isArray(r.data.spaces) ? r.data.spaces : [];
-
-        if (spaces.length === 0) {
-            // First time: a new space, its raw ID made here (like the site's "Create poll").
-            // The server creates its record with this verified email as contactemail.
-            status('Creating your space…');
-            let reg = await postJson(api('register'), { rawTenantId: crypto.randomUUID() });
-            if (reg.status === 409) reg = await postJson(api('register'), { rawTenantId: crypto.randomUUID() });
-            if (!reg.ok) throw new Error(reg.data.error || 'Could not create your space.');
-            spaces = [reg.data];
-        }
+        const spaces = Array.isArray(r.data.spaces) ? r.data.spaces : [];
+        if (spaces.length === 0) throw new Error('Could not set up your poll space. Please try again.');
 
         rememberSpaces(email, spaces);
         status('Opening…');
@@ -677,11 +670,50 @@
         }
     }
 
+    /**
+     * A yes/no question in our own pop-up. Meet and Zoom run us in a sandboxed frame where the browser's
+     * confirm() is blocked and returns false at once, so the orchestrator asks through this instead.
+     * Resolves true (OK) or false (Cancel).
+     */
+    function confirmBox(message, opts) {
+        const o = opts || {};
+        return new Promise(resolve => {
+            const card = openOverlay(o.title || 'Are you sure?', message);
+            const ok = addButton(card, o.ok || 'OK', () => { closeOverlay(); resolve(true); });
+            if (o.danger) ok.classList.add('na-embed-btn-danger');
+            addButton(card, o.cancel || 'Cancel', () => { closeOverlay(); resolve(false); }, true);
+        });
+    }
+
+    /** "Delete my poll space": confirm, delete on the server, forget it here, back to sign-in. */
+    function deleteSpace(rawTenantId, spaceName) {
+        const card = openOverlay('Delete ' + (spaceName || 'your poll space') + '?',
+            'All your polls, answers and votes will be deleted for good. Anyone with a poll link will see nothing. ' +
+            'Your billing history is kept. This can’t be undone.');
+        addButton(card, 'Delete everything', async () => {
+            try {
+                await api('POST', '/newauth/api/deletespace/' + encodeURIComponent(E.app || 'poll'), { rawTenantId });
+                try {
+                    const key = 'savedContexts_' + (E.app || 'poll');
+                    const list = JSON.parse(localStorage.getItem(key) || '[]')
+                        .filter(c => !(Array.isArray(c.path) && c.path[0] === rawTenantId));
+                    localStorage.setItem(key, JSON.stringify(list));
+                } catch (e) { /* storage blocked: nothing saved to forget */ }
+                location.href = '/embed/' + encodeURIComponent(E.app || 'poll') + '/' + E.platform + '/panel';
+            } catch (e) {
+                openOverlay('Couldn’t delete your poll space', e.message);
+            }
+        }).classList.add('na-embed-btn-danger');
+        addButton(card, 'Cancel', closeOverlay, true);
+    }
+
     window.NAEmbed = {
         platform: E.platform,
         surface: E.surface,
         shareToStage,
         openBilling,
-        showLink: pollPath => showShareLink(pollPath, false)
+        showLink: pollPath => showShareLink(pollPath, false),
+        deleteSpace,
+        confirm: confirmBox
     };
 })();

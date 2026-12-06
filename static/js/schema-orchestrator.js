@@ -3263,7 +3263,8 @@ class SchemaOrchestrator {
             lines.push({ role: 'context', text: app.name });
         } else {
             const parent = depth >= 3 ? ` · ${path[depth - 2]?.shortName || ''}` : '';
-            lines.push({ role: 'context', text: `${rootName}'s ${app.name}${parent}` });
+            const context = app.id === 'poll' ? rootName : `${rootName}'s ${app.name}`;
+            lines.push({ role: 'context', text: `${context}${parent}` });
         }
 
         // Line 2 — subject
@@ -3293,6 +3294,11 @@ class SchemaOrchestrator {
         if (state) lines.push({ role: 'state', text: state });
 
         return lines;
+    }
+    
+    _confirm(message, opts) {
+        if (window.NAEmbed?.confirm) return window.NAEmbed.confirm(message, opts);   // in a meeting
+        return Promise.resolve(window.confirm(message));                              // website
     }
 
     // Sum of the children's own sortConfig score field — the same number that sizes the dots.
@@ -7947,7 +7953,9 @@ class SchemaOrchestrator {
 
 			    pollCtrlBtn.onclick = async () => {
 			        const action = isPollClosed ? 'reopen' : 'close';
-			        if (!confirm(`${action === 'close' ? 'Close' : 'Reopen'} this poll?`)) return;
+                    if (!(await this._confirm(`${action === 'close' ? 'Close' : 'Reopen'} this poll?`,
+                            { title: action === 'close' ? 'Close poll' : 'Reopen poll',
+                               ok: action === 'close' ? 'Close poll' : 'Reopen poll', danger: action === 'close' }))) return;
 			        try {
 			            const creatorDisplayID = this.currentPath[0]?.displayID;
 			            const pollDisplayID    = this.currentPath[1]?.displayID;
@@ -8015,11 +8023,10 @@ class SchemaOrchestrator {
 				    }
 
 				    // ✅ Warning between 5k and 10k
-				    if (totalVotes > 5000) {
-				        if (!confirm(`⚠️ This poll has ${formatVoteCount(totalVotes)} votes. Reset may take a few seconds. Continue?`)) return;
-				    } else {
-				        if (!confirm('Reset all votes? This cannot be undone. The poll will reopen and all votes will be cleared.')) return;
-				    }
+                    const resetMsg = totalVotes > 5000
+                        ? `This poll has ${formatVoteCount(totalVotes)} votes. Reset may take a few seconds. It can’t be undone.`
+                        : 'All votes will be cleared and the poll will reopen. This can’t be undone.';
+                    if (!(await this._confirm(resetMsg, { title: 'Reset votes', ok: 'Reset votes', danger: true }))) return;
 
 				    try {
 				        const creatorDisplayID = this.currentPath[0]?.displayID;
@@ -8066,9 +8073,63 @@ class SchemaOrchestrator {
 				placeAction(resetBtn, '🧹', 'Reset votes', 'danger');
 			}
             
+            if (!inPanel && !onStage && this.currentPath.length === 1 && this.isDataOwner()) {
+                const rootCrumb = this.currentPath[0] || {};
+                let rawId = this.isRealUuid(rootCrumb.id || '') ? rootCrumb.id : null;
+                if (!rawId) {
+                    const pu = localStorage.getItem(this.currentApp.id + '_user_id');   // e.g. poll_user_id
+                    if (pu && this.isRealUuid(pu) && this.db.hashUUID(pu) === rootCrumb.displayID) rawId = pu;
+                }
+                if (rawId) {
+                    const delBtn = document.createElement('button');
+                    this._setCtxLabel(delBtn, '🗑️ Delete space');
+                    delBtn.classList.add('ctx-btn');
+                    delBtn.dataset.tone = 'danger';
+                    delBtn.onclick = async () => {
+                        const name = rootCrumb.name || rootCrumb.shortName || 'this space';
+                        if (!(await this._confirm(`Delete ${name} and everything in it? This can't be undone, and links to it will stop working.`,
+                                { title: 'Delete space', ok: 'Delete everything', danger: true }))) return;
+                        try {
+                            const res = await fetch(`/newauth/api/deletespace/${encodeURIComponent(this.currentApp.id)}`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ rawTenantId: rawId })
+                            });
+                            if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Delete failed');
+                            // Forget it in this browser.
+                            const key = 'savedContexts_' + this.currentApp.id;
+                            const list = JSON.parse(localStorage.getItem(key) || '[]')
+                                .filter(c => !(Array.isArray(c.path) && c.path[0] === rawId));
+                            localStorage.setItem(key, JSON.stringify(list));
+                            this.showNotification('🗑️ Space deleted.', 'success');
+                            location.href = '/.apps/' + encodeURIComponent(this.currentApp.id);
+                        } catch (e) {
+                            this.showNotification('❌ ' + e.message, 'error');
+                        }
+                    };
+                    bar.appendChild(delBtn);
+                }
+            }
+            
             if (inPanel && this.currentApp?.id === 'poll') {
                 this._embedMenu.push({ icon: '💳', label: 'Billing', run: () => window.NAEmbed?.openBilling() });
             }
+            
+            // Owner, in the panel, inside a space: "Delete my poll space" (last, in red).
+            // The raw ID proves ownership: from the saved space, or this browser's poll_user_id.
+            if (inPanel && this.currentPath.length >= 1 && this.isDataOwner()) {
+                const rootCrumb = this.currentPath[0] || {};
+                let rawId = this.isRealUuid(rootCrumb.id || '') ? rootCrumb.id : null;
+                if (!rawId) {
+                    const pu = localStorage.getItem('poll_user_id');
+                    if (pu && this.isRealUuid(pu) && this.db.hashUUID(pu) === rootCrumb.displayID) rawId = pu;
+                }
+                if (rawId) {
+                    this._embedMenu.push({ icon: '🗑️', label: 'Delete my poll space', tone: 'danger',
+                        run: () => window.NAEmbed?.deleteSpace(rawId, rootCrumb.name || rootCrumb.shortName) });
+                }
+            }
+            
             if (inPanel) window.updateMobileDropdown?.();   // rebuild the ☰ menu for this page
 
 			
