@@ -522,7 +522,7 @@
             body: body ? JSON.stringify(body) : undefined
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || ('Request failed (' + res.status + ')'));
+        if (!res.ok) throw new Error(data.error || data.message || ('Request failed (' + res.status + ')'));
         return data;
     }
 
@@ -572,7 +572,48 @@
             OFFERS.filter(o => o.group === group).forEach(o => grid.appendChild(offerCard(o, pick)));
             card.append(h, grid);
         });
+        addButton(card, 'Have a code?', () => redeemCode(() => shareToStage(pollPath, pollName)), true)
+            .classList.add('na-embed-btn-center');
         addButton(card, 'Not now', closeOverlay, true).classList.add('na-embed-btn-center');
+    }
+
+    /**
+     * "Redeem a code": free polls from a coupon go to the signed-in host's account (or their team's).
+     * after: what to do once it worked (e.g. retry Share to stage); without it, just say so.
+     */
+    function redeemCode(after) {
+        const card = openOverlay('Redeem a code', 'Enter your code to add free credits to your account.');
+        const input = document.createElement('input');
+        input.className = 'na-embed-input';
+        input.placeholder = 'e.g. LAUNCH10';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.maxLength = 40;
+        input.setAttribute('aria-label', 'Code');
+        const msg = document.createElement('p');
+        msg.className = 'na-embed-msg';
+        msg.setAttribute('role', 'status');
+        card.append(input, msg);
+
+        let busy = false;
+        const go = async () => {
+            const code = input.value.trim();
+            if (!code || busy) return;
+            busy = true; btn.disabled = true; msg.textContent = 'Checking…';
+            try {
+                const r = await api('POST', '/vn/billing/coupon/redeem', { code });
+                const until = r.expiresAt ? ' Use them by ' + new Date(r.expiresAt).toLocaleDateString() + '.' : '';
+                const done = openOverlay((r.label || (r.quantity + ' credits')) + ' added', 'They’re used before anything you pay for.' + until);
+                addButton(done, after ? 'Continue' : 'OK', () => { closeOverlay(); if (after) after(); });
+            } catch (e) {
+                msg.textContent = e.message;
+                busy = false; btn.disabled = false; input.focus();
+            }
+        };
+        input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+        const btn = addButton(card, 'Redeem', go);
+        addButton(card, 'Cancel', closeOverlay, true);
+        setTimeout(() => input.focus(), 50);
     }
 
     function waitForPayment(pollPath, pollName) {
@@ -714,6 +755,7 @@
         openBilling,
         showLink: pollPath => showShareLink(pollPath, false),
         deleteSpace,
-        confirm: confirmBox
+        confirm: confirmBox,
+        redeemCode: () => redeemCode(null)
     };
 })();
