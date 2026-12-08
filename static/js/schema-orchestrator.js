@@ -3415,6 +3415,29 @@ class SchemaOrchestrator {
         return word + 's';
     }
 
+    /** The ☰ menu in the meeting panel, built fresh each time it opens. */
+    embedMenuItems() {
+        const items = [];
+        // Close/Reopen, Reset votes, Copy poll link: collected by renderContextBar on a poll page
+        if (this.currentPath.length === 2) items.push(...(this._embedPollActions || []));
+        if (this.currentApp?.id === 'poll') {
+            items.push({ icon: '💳', label: 'Billing', run: () => window.NAEmbed?.openBilling() });
+            items.push({ icon: '🎟️', label: 'Redeem a code', run: () => window.NAEmbed?.redeemCode() });
+        }
+        // Owner, inside a space: "Delete my poll space" (last, in red). The raw ID proves ownership.
+        if (this.currentPath.length >= 1 && this.isDataOwner()) {
+            const rootCrumb = this.currentPath[0] || {};
+            let rawId = this.isRealUuid(rootCrumb.id || '') ? rootCrumb.id : null;
+            if (!rawId) {
+                const pu = localStorage.getItem('poll_user_id');
+                if (pu && this.isRealUuid(pu) && this.db.hashUUID(pu) === rootCrumb.displayID) rawId = pu;
+            }
+            if (rawId) items.push({ icon: '🗑️', label: 'Delete my poll space', tone: 'danger',
+                run: () => window.NAEmbed?.deleteSpace(rawId, rootCrumb.name || rootCrumb.shortName) });
+        }
+        return items;
+    }
+    
 	// Add this method to your SchemaOrchestrator class
 	updateWatermark() {
 	    const watermark = document.getElementById('watermark');
@@ -4482,6 +4505,7 @@ class SchemaOrchestrator {
 		    // Toggle dropdown on button click
 		    mobileMenuBtn.addEventListener('click', (e) => {
 		        e.stopPropagation();
+                if (window.NA_EMBED?.surface === 'panel') window.updateMobileDropdown?.();
 		        dropdown.classList.toggle('show');
 		    });
 		    
@@ -4530,7 +4554,7 @@ class SchemaOrchestrator {
             
             if (window.NA_EMBED?.surface === 'panel') {
                 dropdown.innerHTML = '';
-                (window.app?._embedMenu || []).forEach(it => {
+                (window.app?.embedMenuItems?.() || []).forEach(it => {
                     const b = document.createElement('button');
                     b.className = 'mobile-dropdown-item' + (it.tone === 'danger' ? ' is-danger' : '');
                     const icon = document.createElement('span');
@@ -7731,8 +7755,9 @@ class SchemaOrchestrator {
              const onStage = window.NA_EMBED?.surface === 'stage';
              this._embedMenu = [];
              // In the meeting panel an owner action goes into the ☰ menu; elsewhere into the toolbar.
+             this._embedPollActions = [];
              const placeAction = (btn, icon, label, tone) => {
-                 if (inPanel) this._embedMenu.push({ icon, label, tone, run: () => btn.onclick() });
+                 if (inPanel) this._embedPollActions.push({ icon, label, tone, run: () => btn.onclick() });
                  else bar.appendChild(btn);
              };
 
@@ -8037,7 +8062,7 @@ class SchemaOrchestrator {
                 
                 if (inPanel) {
                     const pollPath = this.currentPath[0]?.displayID + '/' + this.currentPath[1]?.displayID;
-                    this._embedMenu.push({ icon: '🔗', label: 'Copy poll link', run: () => window.NAEmbed?.showLink(pollPath) });
+                    this._embedPollActions.push({ icon: '🔗', label: 'Copy poll link', run: () => window.NAEmbed?.showLink(pollPath) });
                 }
 
 				
@@ -8148,24 +8173,6 @@ class SchemaOrchestrator {
                 }
             }
             
-            if (inPanel && this.currentApp?.id === 'poll') {
-                this._embedMenu.push({ icon: '💳', label: 'Billing', run: () => window.NAEmbed?.openBilling() });
-            }
-            
-            // Owner, in the panel, inside a space: "Delete my poll space" (last, in red).
-            // The raw ID proves ownership: from the saved space, or this browser's poll_user_id.
-            if (inPanel && this.currentPath.length >= 1 && this.isDataOwner()) {
-                const rootCrumb = this.currentPath[0] || {};
-                let rawId = this.isRealUuid(rootCrumb.id || '') ? rootCrumb.id : null;
-                if (!rawId) {
-                    const pu = localStorage.getItem('poll_user_id');
-                    if (pu && this.isRealUuid(pu) && this.db.hashUUID(pu) === rootCrumb.displayID) rawId = pu;
-                }
-                if (rawId) {
-                    this._embedMenu.push({ icon: '🗑️', label: 'Delete my poll space', tone: 'danger',
-                        run: () => window.NAEmbed?.deleteSpace(rawId, rootCrumb.name || rootCrumb.shortName) });
-                }
-            }
             
             if (inPanel) window.updateMobileDropdown?.();   // rebuild the ☰ menu for this page
 
