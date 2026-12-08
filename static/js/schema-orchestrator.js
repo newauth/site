@@ -969,8 +969,16 @@ function _showForkError(message) {
     document.body.appendChild(overlay);
 }
 
+const WATERMARK_FIT = {
+     subject: { lines: 3, steps: [[28, 1], [55, 0.78], [90, 0.62], [Infinity, 0.5]] },   // the question
+     context: { lines: 1, steps: [[40, 1], [70, 0.85], [Infinity, 0.75]] },             // "Jane's polls"
+     dots:    { lines: 1, steps: [[60, 1], [Infinity, 0.9]] },                            // "6 options · 12 votes"
+     state:   { lines: 1, steps: [[40, 1], [Infinity, 0.9]] },                            // "Open"
+     _default:{ lines: 2, steps: [[60, 1], [Infinity, 0.85]] }
+ };
 
-
+ const WATERMARK_WIDTH = 'min(90%, max(60%, 520px))';
+ const WATERMARK_LEFT = 'max(16px, 5%)';
 
 // Main Orchestrator Class
 
@@ -3235,6 +3243,32 @@ class SchemaOrchestrator {
 	        subtenantId: urlInfo?.subtenantId
 	    };
 	}
+    
+ 
+    _watermarkRule(role) {
+        return WATERMARK_FIT[role] || WATERMARK_FIT._default;
+    }
+
+       /** The font size for a line of this role and text: baseSize scaled down for long text. */
+       _fitWatermarkSize(role, text, baseSize) {
+           const n = String(text || '').trim().length;
+           const step = this._watermarkRule(role).steps.find(([max]) => n <= max);
+           return Math.round(baseSize * (step ? step[1] : 1));
+       }
+
+       /** Inline CSS that caps a line at its role's number of lines, then "…". */
+       _watermarkClampCss(role) {
+           const rule = this._watermarkRule(role);
+           return `max-width:${rule.width || WATERMARK_WIDTH}; ` +
+                  `display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:${rule.lines}; ` +
+                  `overflow:hidden; overflow-wrap:anywhere;`;
+       }
+
+       /** Text safe to put inside HTML or an attribute (poll names are typed by people). */
+       _escHtml(v) {
+           return String(v == null ? '' : v).replace(/[&<>"']/g, c =>
+               ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+       }
 
     _buildWatermarkLines() {
         const app = this.currentApp;
@@ -3468,20 +3502,23 @@ class SchemaOrchestrator {
             dots:    { size: Math.round(sizes.max * 0.3), weight: 600, color: '#777', spacing: '2px', transform: 'uppercase' },
             state:   { size: Math.round(sizes.max * 0.22), weight: 500, color: '#777', spacing: '1px', transform: 'none' }
         };
-        const overflowStyle = isMobile ? 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' : '';
 
         let html = `<div style="${watermarkPositionStyle}">`;
         lines.forEach(line => {
-            const f = fontsFor[line.role];
+            const f = fontsFor[line.role] || fontsFor.dots;
             const isSubject = line.role === 'subject';
+            const size = this._fitWatermarkSize(line.role, line.text, f.size);              // ←
+            const text = this._escHtml(line.text);                                          // ←
+            const hover = isSubject && line.id
+                ? `data-hover-entity="${this._escHtml(line.id)}" data-entity-type="${this._escHtml(line.entityType)}"` : '';
             html += `
-                <div class="${isSubject ? 'watermark-last-item' : ''}" style="
-                    font-size: ${f.size}px; font-weight: ${f.weight}; color: ${f.color};
+                <div class="${isSubject ? 'watermark-last-item' : ''}" title="${text}" style="
+                    font-size: ${size}px; font-weight: ${f.weight}; color: ${f.color};
                     letter-spacing: ${f.spacing}; text-transform: ${f.transform};
-                    line-height: 1.2; margin: ${isSubject ? '4px auto 6px' : '0 auto 4px'};
-                    max-width: 90%; ${overflowStyle} pointer-events: none;
-                " ${isSubject && line.id ? `data-hover-entity="${line.id}" data-entity-type="${line.entityType}"` : ''}>
-                    ${isSubject ? `<span style="pointer-events:auto;cursor:default;display:inline-block;">${line.text}</span>` : line.text}
+                    line-height: 1.2; margin: ${isSubject ? '4px' : '0'} auto ${isSubject ? '6px' : '4px'} ${WATERMARK_LEFT};
+                    ${this._watermarkClampCss(line.role)} pointer-events: none;
+                " ${hover}>
+                    ${isSubject ? `<span style="pointer-events:auto;cursor:default;">${text}</span>` : text}
                 </div>`;
         });
         html += '</div>';
