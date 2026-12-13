@@ -14758,32 +14758,30 @@ class SchemaOrchestrator {
 				    this._pendingRipples = this._pendingRipples || new Map();
 
                     changes.forEach(change => {
-                        const origin = change.path;
-                        const originParts = origin.split('/');
+                          const origin = change.path;
+                          const originParts = origin.split('/');
 
-                        const affectedItems = currentItems?.filter(item =>
-                            originParts.includes(item.displayID)
-                        ) || [];
+                          const affectedItems = currentItems?.filter(item =>
+                              change.item ? item.displayID === change.item : originParts.includes(item.displayID)
+                          ) || [];
 
-                        if (affectedItems.length > 0) {
-                            affectedItems.forEach(affectedItem => {
-                                if (typeof change.hit === 'number') {
-                                    affectedItem.hit = change.hit;           // ← the actual fix
-                                }
-                                this._pendingRipples.set(affectedItem.displayID, Date.now() + 10000);
-                                console.log(`[VersionPoll] → RIPPLE queued for`, affectedItem.displayID, 'hit=', change.hit);
-                            });
-                            needsRender = true;
+                          if (affectedItems.length > 0) {
+                              affectedItems.forEach(affectedItem => {
+                                  if (typeof change.hit === 'number') {
+                                      affectedItem.hit = change.hit;
+                                  } else {
+                                      needsFullRefresh = true;          // no count in the feed: fetch fresh data
+                                  }
+                                  this._pendingRipples.set(affectedItem.displayID, Date.now() + 10000);
+                              });
+                              needsRender = true;
+                          } else if (origin.startsWith(myPath)) {
+                              this._pulseDeepActivity(origin);
+                          } else {
+                              needsFullRefresh = true;                  // includes new items not on screen yet
+                          }
+                      });
 
-                        } else if (origin.startsWith(myPath)) {
-                            console.log('[VersionPoll] → PULSE', origin);
-                            this._pulseDeepActivity(origin);
-
-                        } else {
-                            console.log('[VersionPoll] → FULL REFRESH triggered by', origin);
-                            needsFullRefresh = true;
-                        }
-                    });
 
 				    if (needsFullRefresh) {
 				        if (await this.refreshCurrentView(false)) {
