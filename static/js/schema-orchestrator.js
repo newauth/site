@@ -9444,9 +9444,10 @@ class SchemaOrchestrator {
 	// Add this new method to handle all dot interactions
 	attachDotInteractionHandlers(dot, item, entityType) {
 	    const self = this;
-        // Phones and tablets: no hover, finger input. A narrow window on a desktop
-        // (the Meet / Zoom side panel) still gets mouse handlers.
-        const isMobile = window.matchMedia('(hover: none) and (pointer: coarse)').matches;		
+        // Phone mode only if NO input can hover (phones, tablets). Not width-based, so the
+        // narrow Meet / Zoom side panel still gets mouse handlers, and so does a touchscreen
+        // laptop that reports touch as its main input but also has a mouse or trackpad.
+        const isMobile = !window.matchMedia('(any-hover: hover)').matches;	
     
 	    // Desktop: Hover with 1 second delay
 	    if (!isMobile) {
